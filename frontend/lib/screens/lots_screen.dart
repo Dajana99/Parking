@@ -166,7 +166,7 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
                 Text('Mesta (${spots.length})',
                     style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 8),
-                const _Legend(),
+                const SpotLegend(),
                 const SizedBox(height: 12),
                 if (spots.isEmpty)
                   const Text('Na ovoj lokaciji još nema mesta.')
@@ -189,9 +189,6 @@ class _PriceCard extends StatelessWidget {
   const _PriceCard(this.priceList);
   final PriceList? priceList;
 
-  String _din(double v) =>
-      '${v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2)} din';
-
   @override
   Widget build(BuildContext context) {
     final p = priceList;
@@ -205,10 +202,10 @@ class _PriceCard extends StatelessWidget {
                 children: [
                   Text('Cenovnik', style: Theme.of(context).textTheme.titleMedium),
                   const SizedBox(height: 8),
-                  Text('Cena po satu: ${_din(p.pricePerHour)}'),
-                  Text('Minimalna naplata: ${_din(p.minCharge)}'),
-                  Text('Kazna za prekoračenje: ${_din(p.overstayFine)}'),
-                  Text('Kazna za neiskorišćenu rezervaciju: ${_din(p.noShowFine)}'),
+                  Text('Cena po satu: ${formatDin(p.pricePerHour)}'),
+                  Text('Minimalna naplata: ${formatDin(p.minCharge)}'),
+                  Text('Kazna za prekoračenje: ${formatDin(p.overstayFine)}'),
+                  Text('Kazna za neiskorišćenu rezervaciju: ${formatDin(p.noShowFine)}'),
                 ],
               ),
       ),
@@ -252,8 +249,8 @@ class _SpotTile extends StatelessWidget {
   }
 }
 
-class _Legend extends StatelessWidget {
-  const _Legend();
+class SpotLegend extends StatelessWidget {
+  const SpotLegend();
 
   @override
   Widget build(BuildContext context) {

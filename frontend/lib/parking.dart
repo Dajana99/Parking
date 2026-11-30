@@ -69,12 +69,14 @@ class PriceList {
   final double minCharge;
   final double overstayFine;
   final double noShowFine;
+  final DateTime validFrom; // od kada vazi (lokalno vreme)
 
   PriceList.fromJson(Map<String, dynamic> json)
       : pricePerHour = (json['pricePerHour'] as num).toDouble(),
         minCharge = (json['minCharge'] as num).toDouble(),
         overstayFine = (json['overstayFine'] as num).toDouble(),
-        noShowFine = (json['noShowFine'] as num).toDouble();
+        noShowFine = (json['noShowFine'] as num).toDouble(),
+        validFrom = DateTime.parse(json['validFrom'] as String).toLocal();
 }
 
 // stanja rezervacije - iste vrednosti kao ReservationStatus na backendu
@@ -91,7 +93,7 @@ enum ReservationStatus {
   final String apiValue;
   final String label;
 
-  // vozac moze da otkaze samo rezervaciju pre pocetka parkiranja (FR-10)
+  // vozac moze da otkaze samo rezervaciju pre pocetka parkiranja
   bool get canCancel => this == kreirana || this == potvrdjena;
 
   static ReservationStatus fromApi(String value) =>
@@ -101,6 +103,7 @@ enum ReservationStatus {
 // rezervacija
 class Reservation {
   final int id;
+  final int userId;
   final int lotId;
   final String lotName;
   final int spotId;
@@ -112,6 +115,7 @@ class Reservation {
 
   Reservation.fromJson(Map<String, dynamic> json)
       : id = (json['id'] as num).toInt(),
+        userId = (json['userId'] as num).toInt(),
         lotId = (json['lotId'] as num).toInt(),
         lotName = json['lotName'] as String,
         spotId = (json['spotId'] as num).toInt(),
@@ -128,9 +132,10 @@ class ParkingApi {
   ParkingApi(this._api);
   final ApiClient _api;
 
-  // GET /api/lots - aktivne lokacije
-  Future<List<Lot>> lots() async {
-    final list = await _api.get('/lots') as List;
+  // GET /api/lots - aktivne lokacije (admin moze da trazi i neaktivne)
+  Future<List<Lot>> lots({bool includeInactive = false}) async {
+    final list =
+        await _api.get(includeInactive ? '/lots?includeInactive=true' : '/lots') as List;
     return list.map((e) => Lot.fromJson(e)).toList();
   }
 
@@ -141,7 +146,8 @@ class ParkingApi {
       path += '?from=${_iso(from)}&to=${_iso(to)}';
     }
     final list = await _api.get(path) as List;
-    return list.map((e) => Spot.fromJson(e)).toList();
+    return list.map((e) => Spot.fromJson(e)).toList()
+      ..sort((a, b) => compareSpotNumbers(a.spotNumber, b.spotNumber));
   }
 
   // GET /api/lots/{id}/price-list - vraca null ako lokacija jos nema cenovnik
@@ -180,7 +186,77 @@ class ParkingApi {
   // POST /api/reservations/{id}/cancel - otkazivanje rezervacije
   Future<void> cancelReservation(int id) => _api.post('/reservations/$id/cancel');
 
-  // Backend ocekuje vreme sa vremenskom zonom, npr. 2026-12-01T10:00:00Z
+  // OPERATER I ADMIN
+
+  // GET /api/reservations?lotId=&status=&from=&to= - sve rezervacije
+  Future<List<Reservation>> searchReservations(
+      {int? lotId, ReservationStatus? status, DateTime? from, DateTime? to}) async {
+    final query = [
+      if (lotId != null) 'lotId=$lotId',
+      if (status != null) 'status=${status.apiValue}',
+      if (from != null) 'from=${_iso(from)}',
+      if (to != null) 'to=${_iso(to)}',
+    ].join('&');
+    final list = await _api.get('/reservations?$query') as List;
+    return list.map((e) => Reservation.fromJson(e)).toList();
+  }
+
+  // PATCH /api/spots/{id}/service-status - mesto van upotrebe / vracanje
+  Future<void> setSpotOutOfService(int spotId, bool outOfService, {String? reason}) =>
+      _api.patch('/spots/$spotId/service-status', {
+        'outOfService': outOfService,
+        'reason': reason?.trim(),
+      });
+
+  // ADMIN
+
+  // POST /api/lots - nova lokacija
+  Future<void> createLot(String name, String address, int capacity) =>
+      _api.post('/lots', {'name': name.trim(), 'address': address.trim(), 'capacity': capacity});
+
+  // PUT /api/lots/{id} - izmena lokacije
+  Future<void> updateLot(int lotId, String name, String address, int capacity) =>
+      _api.put('/lots/$lotId',
+          {'name': name.trim(), 'address': address.trim(), 'capacity': capacity});
+
+  // POST /api/lots/{id}/activate ili /deactivate
+  Future<void> setLotActive(int lotId, bool active) =>
+      _api.post('/lots/$lotId/${active ? 'activate' : 'deactivate'}');
+
+  // POST /api/lots/{id}/spots - jedno novo mesto
+  Future<void> createSpot(int lotId, String spotNumber) =>
+      _api.post('/lots/$lotId/spots', {'spotNumber': spotNumber.trim()});
+
+  // POST /api/lots/{id}/spots/bulk - vise mesta odjednom
+  Future<void> createSpots(int lotId, String prefix, int count) =>
+      _api.post('/lots/$lotId/spots/bulk', {'prefix': prefix.trim(), 'count': count});
+
+  // PUT /api/spots/{id} - nova oznaka mesta
+  Future<void> renameSpot(int spotId, String spotNumber) =>
+      _api.put('/spots/$spotId', {'spotNumber': spotNumber.trim()});
+
+  // GET /api/price-lists?lotId= - sve verzije cenovnika, najnovija prva
+  Future<List<PriceList>> priceHistory(int lotId) async {
+    final list = await _api.get('/price-lists?lotId=$lotId') as List;
+    return list.map((e) => PriceList.fromJson(e)).toList();
+  }
+
+  // PUT /api/price-lists/{lotId} - nova verzija cenovnika
+  Future<void> createPriceList(int lotId,
+          {required double pricePerHour,
+          required double minCharge,
+          required double overstayFine,
+          required double noShowFine,
+          DateTime? validFrom}) =>
+      _api.put('/price-lists/$lotId', {
+        'pricePerHour': pricePerHour,
+        'minCharge': minCharge,
+        'overstayFine': overstayFine,
+        'noShowFine': noShowFine,
+        if (validFrom != null) 'validFrom': validFrom.toUtc().toIso8601String(),
+      });
+
+  // Backend ocekuje vreme sa vremenskom zonom
   static String _iso(DateTime t) =>
       Uri.encodeQueryComponent(t.toUtc().toIso8601String());
 }
@@ -190,3 +266,16 @@ class ParkingApi {
 String _two(int n) => n.toString().padLeft(2, '0');
 String formatDate(DateTime t) => '${_two(t.day)}.${_two(t.month)}.${t.year}.';
 String formatTime(DateTime t) => '${_two(t.hour)}:${_two(t.minute)}';
+
+// iznos u dinarima
+String formatDin(double v) =>
+    '${v == v.roundToDouble() ? v.toStringAsFixed(0) : v.toStringAsFixed(2)} din';
+
+int compareSpotNumbers(String a, String b) {
+  final re = RegExp(r'^(.*?)(\d+)$');
+  final ma = re.firstMatch(a), mb = re.firstMatch(b);
+  if (ma == null || mb == null) return a.compareTo(b);
+  final byPrefix = ma.group(1)!.compareTo(mb.group(1)!);
+  if (byPrefix != 0) return byPrefix;
+  return int.parse(ma.group(2)!).compareTo(int.parse(mb.group(2)!));
+}

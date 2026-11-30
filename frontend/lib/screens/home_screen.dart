@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../auth.dart';
 import 'lots_screen.dart';
 import 'reservation_screens.dart';
+import 'staff_screens.dart';
 
 // pocetni ekran - prikazuje funkcije u zavisnosti od uloge
 // stavke koje jos nisu napravljene imaju oznaku "uskoro"
@@ -20,13 +21,15 @@ class HomeScreen extends StatelessWidget {
     ],
     UserRole.operater: [
       (Icons.monitor_heart_outlined, 'Zauzetost'),
-      (Icons.warning_amber, 'Upozorenja'),
+      (Icons.event_note, 'Rezervacije'),
       (Icons.build_outlined, 'Status mesta'),
+      (Icons.warning_amber, 'Upozorenja'),
       (Icons.gavel, 'Kazne'),
     ],
     UserRole.administrator: [
-      (Icons.location_city, 'Lokacije i mesta'),
-      (Icons.price_change_outlined, 'Cenovnici i pretplate'),
+      (Icons.location_city, 'Lokacije, mesta i cenovnici'),
+      (Icons.event_note, 'Rezervacije'),
+      (Icons.card_membership, 'Pretplate'),
       (Icons.manage_accounts_outlined, 'Nalozi i uloge'),
       (Icons.bar_chart, 'Izveštaji'),
     ],
@@ -59,13 +62,13 @@ class HomeScreen extends StatelessWidget {
               child: ListTile(
                 leading: Icon(icon),
                 title: Text(title),
-                trailing: _screenFor(title) == null
+                trailing: _screenFor(user.role, title) == null
                     ? const Text('uskoro')
                     : const Icon(Icons.chevron_right),
-                onTap: _screenFor(title) == null
+                onTap: _screenFor(user.role, title) == null
                     ? null
                     : () => Navigator.push(context,
-                        MaterialPageRoute(builder: (_) => _screenFor(title)!)),
+                        MaterialPageRoute(builder: (_) => _screenFor(user.role, title)!)),
               ),
             ),
         ],
@@ -74,9 +77,14 @@ class HomeScreen extends StatelessWidget {
   }
 
   // otvaranje drugih stranica
-  static Widget? _screenFor(String title) => switch (title) {
-        'Lokacije i mesta' => const LotsScreen(),
-        'Moje rezervacije' => const MyReservationsScreen(),
+  static Widget? _screenFor(UserRole role, String title) => switch ((role, title)) {
+        (UserRole.vozac, 'Lokacije i mesta') => const LotsScreen(),
+        (UserRole.vozac, 'Moje rezervacije') => const MyReservationsScreen(),
+        (UserRole.operater, 'Zauzetost') => const LotsScreen(),
+        (UserRole.operater, 'Status mesta') => const StaffLotsScreen(admin: false),
+        (UserRole.administrator, 'Lokacije, mesta i cenovnici') =>
+          const StaffLotsScreen(admin: true),
+        (_, 'Rezervacije') => const ReservationsSearchScreen(),
         _ => null,
       };
 }

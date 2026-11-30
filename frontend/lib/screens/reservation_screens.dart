@@ -384,24 +384,26 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
   }
 }
 
+// boja statusa rezervacije (koristi se i na ekranu za operatera)
+Color reservationStatusColor(ReservationStatus s) => switch (s) {
+      ReservationStatus.kreirana || ReservationStatus.potvrdjena => Colors.blue,
+      ReservationStatus.aktivna => Colors.green,
+      ReservationStatus.placanjeNeuspesno => Colors.orange,
+      ReservationStatus.otkazana || ReservationStatus.istekla => Colors.red,
+      ReservationStatus.zavrsena => Colors.grey,
+    };
+
 class _ReservationCard extends StatelessWidget {
   const _ReservationCard(this.r, {required this.onCancel});
   final Reservation r;
   final VoidCallback onCancel;
 
-  Color _statusColor(ReservationStatus s) => switch (s) {
-        ReservationStatus.kreirana || ReservationStatus.potvrdjena => Colors.blue,
-        ReservationStatus.aktivna => Colors.green,
-        ReservationStatus.placanjeNeuspesno => Colors.orange,
-        ReservationStatus.otkazana || ReservationStatus.istekla => Colors.red,
-        ReservationStatus.zavrsena => Colors.grey,
-      };
 
   @override
   Widget build(BuildContext context) {
     final sameDay = formatDate(r.startAt) == formatDate(r.endAt);
     final end = sameDay ? formatTime(r.endAt) : '${formatDate(r.endAt)} ${formatTime(r.endAt)}';
-    final color = _statusColor(r.status);
+    final color = reservationStatusColor(r.status);
 
     return Card(
       child: Padding(
