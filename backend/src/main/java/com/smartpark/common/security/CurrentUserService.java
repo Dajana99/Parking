@@ -31,11 +31,13 @@ public class CurrentUserService {
     }
 
     public Long currentUserId() {
-        // JwtAuthenticationFilter postavlja AuthenticatedUser kao principal - ID je vec tu
-        if (authentication().getPrincipal() instanceof com.smartpark.security.AuthenticatedUser user) {
-            return user.id();
+        String email = authentication().getName();
+        List<Long> ids = jdbcTemplate.queryForList(
+                "SELECT user_id FROM users WHERE email = ?", Long.class, email);
+        if (ids.isEmpty()) {
+            throw new NotFoundException("Prijavljeni korisnik ne postoji");
         }
-        throw new NotFoundException("Prijavljeni korisnik ne postoji");
+        return ids.get(0);
     }
 
     /** Operater ili administrator - vide sve rezervacije (FR-25). */

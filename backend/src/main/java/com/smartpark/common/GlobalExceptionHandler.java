@@ -28,16 +28,6 @@ public class GlobalExceptionHandler {
         return build(ex.getStatus(), ex.getMessage(), req);
     }
 
-    /**
-     * Poslovne greske iz paketa common.exception (NotFound, Conflict...) kad ih baci kontroler
-     * van paketa koje pokriva SmartParkExceptionHandler - da nikad ne postanu 500.
-     */
-    @ExceptionHandler(com.smartpark.common.exception.ApiException.class)
-    public ResponseEntity<ApiError> handleDomain(com.smartpark.common.exception.ApiException ex,
-                                                 HttpServletRequest req) {
-        return build(ex.getStatus(), ex.getMessage(), req);
-    }
-
     /** 400 - Bean Validation na DTO objektima; vraca poruku po polju. */
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ApiError> handleValidation(MethodArgumentNotValidException ex, HttpServletRequest req) {
