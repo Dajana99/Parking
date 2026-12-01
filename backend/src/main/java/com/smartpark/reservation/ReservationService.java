@@ -174,6 +174,24 @@ public class ReservationService {
         return r;
     }
 
+    /**
+     * Prelaz posle izlaska vozila (AKTIVNA -> PLACANJE_NEUSPESNO / ZAVRSENA). Mesto je vec oslobodjeno
+     * u releaseSpot pri zavrsetku parkiranja, pa se ovde ne dira - u medjuvremenu ga je mozda zauzeo
+     * sledeci vozac, a kasno placanje ne sme da ga vrati na SLOBODNO.
+     */
+    @Transactional
+    public Reservation changeStatusAfterExit(Long reservationId, ReservationStatus target) {
+        Reservation r = getEntity(reservationId);
+        r.transitionTo(target);
+        return r;
+    }
+
+    /** FR-14: vozilo je izaslo - mesto postaje slobodno (ili rezervisano za sledeceg vozaca). */
+    @Transactional
+    public void releaseSpot(Long reservationId) {
+        freeSpot(getEntity(reservationId));
+    }
+
     // ------------------------------------------------------------------ pregled
 
     @Transactional(readOnly = true)
@@ -216,7 +234,8 @@ public class ReservationService {
 
     // ------------------------------------------------------------------ pomocne
 
-    Reservation getEntity(Long reservationId) {
+    /** Koriste ga i moduli za parking sesije i kazne. */
+    public Reservation getEntity(Long reservationId) {
         return reservationRepository.findById(reservationId)
                 .orElseThrow(() -> new NotFoundException("Rezervacija " + reservationId + " ne postoji"));
     }
@@ -259,12 +278,25 @@ public class ReservationService {
             return;
         }
         if (r.getStatus().isFinal()) {
-            Instant now = clock.instant();
-            boolean heldByOther = reservationRepository.existsOtherHoldingSpot(
-                    spot.getId(), r.getId(), EnumSet.of(ReservationStatus.POTVRDJENA), now, now.plus(grace));
-            // ZAUZETO posle zavrsetka sesije menjace IoT senzor u F3; do tada ga oslobadjamo ovde.
-            spot.setStatus(heldByOther ? SpotStatus.REZERVISANO : SpotStatus.SLOBODNO);
+            freeSpot(r);
         }
+    }
+
+    private void freeSpot(Reservation r) {
+        ParkingSpot spot = r.getSpot();
+        if (spot.getStatus() == SpotStatus.VAN_UPOTREBE) {
+            return;
+        }
+        Instant now = clock.instant();
+        boolean heldByOther = reservationRepository.existsOtherHoldingSpot(
+                spot.getId(), r.getId(), EnumSet.of(ReservationStatus.POTVRDJENA), now, now.plus(grace));
+        // ZAUZETO posle zavrsetka sesije menjace IoT senzor u F3; do tada ga oslobadjamo ovde.
+        spot.setStatus(heldByOther ? SpotStatus.REZERVISANO : SpotStatus.SLOBODNO);
+    }
+
+    /** Dozvoljeni rok (FR-11) - koristi ga i modul za parking sesije. */
+    public Duration grace() {
+        return grace;
     }
 
     static String normalizePlate(String plate) {

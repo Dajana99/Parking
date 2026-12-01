@@ -15,9 +15,10 @@ import java.util.Map;
 
 /**
  * Pretvara greske u JSON odgovor (RFC 7807 ProblemDetail) bez internih detalja (stack trace, SQL).
- * Ogranicen je na pakete lot, pricing i reservation da ne bi smetao postojecem handleru za auth.
+ * Ogranicen je na poslovne pakete da ne bi smetao postojecem handleru za auth.
  */
-@RestControllerAdvice(basePackages = {"com.smartpark.lot", "com.smartpark.pricing", "com.smartpark.reservation"})
+@RestControllerAdvice(basePackages = {"com.smartpark.lot", "com.smartpark.pricing", "com.smartpark.reservation",
+        "com.smartpark.session", "com.smartpark.payment"})
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class SmartParkExceptionHandler {
 
