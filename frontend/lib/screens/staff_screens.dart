@@ -651,6 +651,95 @@ class _ReservationsSearchScreenState extends State<ReservationsSearchScreen> {
   }
 }
 
+// NEUSPELA PLACANJA - operater zatvara uz napomenu
+
+class FailedPaymentsScreen extends StatefulWidget {
+  const FailedPaymentsScreen({super.key});
+
+  @override
+  State<FailedPaymentsScreen> createState() => _FailedPaymentsScreenState();
+}
+
+class _FailedPaymentsScreenState extends State<FailedPaymentsScreen> {
+  late Future<List<Session>> _sessions;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
+
+  @override
+  void initState() {
+    super.initState();
+    _sessions = _api.searchSessions(SessionStatus.placanjeNeuspesno);
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _sessions = _api.searchSessions(SessionStatus.placanjeNeuspesno);
+    });
+    await _sessions;
+  }
+
+  Future<void> _resolve(Session s) async {
+    final note = TextEditingController();
+    final saved = await showFormDialog(
+      context,
+      title: 'Zatvaranje slučaja – mesto ${s.spotNumber}',
+      fields: [
+        Text('Tablice ${s.plateNumber}, iznos ${formatDin(s.amount ?? 0)}.'),
+        TextFormField(
+          controller: note,
+          decoration: const InputDecoration(
+              labelText: 'Napomena', hintText: 'npr. plaćeno gotovinom na kasi'),
+          validator: (v) => _required(v, 'Napomena', max: 500),
+        ),
+      ],
+      saveLabel: 'Zatvori slučaj',
+      onSave: () => _api.resolveSession(s.id, note.text),
+    );
+    if (saved) _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Neuspela plaćanja')),
+      body: FutureBuilder(
+        future: _sessions,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
+          final list = snapshot.data!;
+          if (list.isEmpty) return const Center(child: Text('Nema neuspelih plaćanja.'));
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                for (final s in list)
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.warning_amber, color: Colors.orange),
+                      title: Text('${s.lotName} – mesto ${s.spotNumber}',
+                          style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text('Tablice: ${s.plateNumber}\n'
+                          '${formatDate(s.startedAt)} ${formatTime(s.startedAt)}'
+                          '${s.endedAt != null ? ' – ${formatTime(s.endedAt!)}' : ''}'
+                          ' · ${formatDin(s.amount ?? 0)}'),
+                      isThreeLine: true,
+                      trailing: FilledButton(
+                          onPressed: () => _resolve(s), child: const Text('Zatvori')),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
 // ZAJEDNICKO - dijalog sa formom
 
 Future<bool> showFormDialog(
