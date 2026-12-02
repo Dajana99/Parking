@@ -300,6 +300,10 @@ class _SelectableSpot extends StatelessWidget {
 }
 
 // MOJE REZERVACIJE
+// i pocetka i kraj parkiranja i placanje
+
+// parkiranje moze da pocne najranije 15 min pre pocetka rezervacije
+const _earlyStart = Duration(minutes: 15);
 
 class MyReservationsScreen extends StatefulWidget {
   const MyReservationsScreen({super.key});
@@ -309,46 +313,75 @@ class MyReservationsScreen extends StatefulWidget {
 }
 
 class _MyReservationsScreenState extends State<MyReservationsScreen> {
-  late Future<List<Reservation>> _reservations;
+  // rezervacije i parkiranja (sesije) - sesija se uparuje sa rezervacijom po reservationId
+  late Future<(List<Reservation>, Map<int, Session>)> _data;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
 
   @override
   void initState() {
     super.initState();
-    _reservations = _load();
+    _data = _load();
   }
 
-  Future<List<Reservation>> _load() =>
-      ParkingApi(context.read<ApiClient>()).myReservations();
+  Future<(List<Reservation>, Map<int, Session>)> _load() async {
+    final reservations = await _api.myReservations();
+    final sessions = await _api.mySessions();
+    return (reservations, {for (final s in sessions) s.reservationId: s});
+  }
 
   Future<void> _refresh() async {
     setState(() {
-      _reservations = _load();
+      _data = _load();
     });
-    await _reservations;
+    await _data;
   }
 
-  Future<void> _cancel(Reservation r) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Otkazivanje'),
-        content: Text('Otkazati rezervaciju mesta ${r.spotNumber} '
-            '(${formatDate(r.startAt)} u ${formatTime(r.startAt)})?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Ne')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Otkaži')),
-        ],
-      ),
-    );
-    if (ok != true || !mounted) return;
-
+  // pokrene akciju, prikaze poruku o uspehu ili gresku sa backenda, pa osvezi listu
+  Future<void> _run(Future<void> Function() action, String success) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      await ParkingApi(context.read<ApiClient>()).cancelReservation(r.id);
-      messenger.showSnackBar(const SnackBar(content: Text('Rezervacija je otkazana.')));
+      await action();
+      messenger.showSnackBar(SnackBar(content: Text(success)));
     } on ApiException catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
     }
+    _refresh();
+  }
+
+  Future<void> _cancel(Reservation r) async {
+    final ok = await confirm(context, 'Otkazivanje',
+        'Otkazati rezervaciju mesta ${r.spotNumber} (${formatDate(r.startAt)} u ${formatTime(r.startAt)})?',
+        yes: 'Otkaži');
+    if (ok) _run(() => _api.cancelReservation(r.id), 'Rezervacija je otkazana.');
+  }
+
+  Future<void> _start(Reservation r) =>
+      _run(() => _api.startParking(r.id), 'Parkiranje je započeto na mestu ${r.spotNumber}.');
+
+  // kraj parkiranja i prozor za placanje
+  Future<void> _end(Session session) async {
+    final ok = await confirm(context, 'Kraj parkiranja',
+        'Završiti parkiranje na mestu ${session.spotNumber}? Cena se obračunava do ovog trenutka.',
+        yes: 'Završi');
+    if (!ok || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final ended = await _api.endParking(session.id);
+      if (!mounted) return;
+      if (ended.awaitingPayment) {
+        await payDialog(context, ended);
+      } else {
+        messenger.showSnackBar(const SnackBar(content: Text('Parkiranje je završeno, nema naplate.')));
+      }
+    } on ApiException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
+    _refresh();
+  }
+
+  Future<void> _pay(Session session) async {
+    await payDialog(context, session);
     _refresh();
   }
 
@@ -357,7 +390,7 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Moje rezervacije')),
       body: FutureBuilder(
-        future: _reservations,
+        future: _data,
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
             return const Center(child: CircularProgressIndicator());
@@ -365,7 +398,7 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
           if (snapshot.hasError) {
             return ErrorView(snapshot.error!, onRetry: _refresh);
           }
-          final list = snapshot.data!;
+          final (list, sessions) = snapshot.data!;
           if (list.isEmpty) {
             return const Center(child: Text('Nemate nijednu rezervaciju.'));
           }
@@ -374,7 +407,15 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                for (final r in list) _ReservationCard(r, onCancel: () => _cancel(r)),
+                for (final r in list)
+                  _ReservationCard(
+                    r,
+                    session: sessions[r.id],
+                    onCancel: () => _cancel(r),
+                    onStart: () => _start(r),
+                    onEnd: () => _end(sessions[r.id]!),
+                    onPay: () => _pay(sessions[r.id]!),
+                  ),
               ],
             ),
           );
@@ -394,16 +435,32 @@ Color reservationStatusColor(ReservationStatus s) => switch (s) {
     };
 
 class _ReservationCard extends StatelessWidget {
-  const _ReservationCard(this.r, {required this.onCancel});
+  const _ReservationCard(this.r,
+      {required this.session,
+      required this.onCancel,
+      required this.onStart,
+      required this.onEnd,
+      required this.onPay});
   final Reservation r;
-  final VoidCallback onCancel;
-
+  final Session? session; // null dok parkiranje nije zapoceto
+  final VoidCallback onCancel, onStart, onEnd, onPay;
 
   @override
   Widget build(BuildContext context) {
     final sameDay = formatDate(r.startAt) == formatDate(r.endAt);
     final end = sameDay ? formatTime(r.endAt) : '${formatDate(r.endAt)} ${formatTime(r.endAt)}';
-    final color = reservationStatusColor(r.status);
+    final s = session;
+    // ako je vozilo izaslo, a nije placeno, status rezervacije je i dalje "u toku"
+    final waiting = s != null && s.awaitingPayment;
+    final label = s != null && s.awaitingPayment && s.status == SessionStatus.aktivna
+        ? 'Čeka plaćanje'
+        : r.status.label;
+    final color = waiting ? Colors.orange : reservationStatusColor(r.status);
+
+    final now = DateTime.now();
+    final canStart = r.status == ReservationStatus.potvrdjena &&
+        !now.isBefore(r.startAt.subtract(_earlyStart)) &&
+        now.isBefore(r.endAt);
 
     return Card(
       child: Padding(
@@ -423,25 +480,234 @@ class _ReservationCard extends StatelessWidget {
                     color: color.withValues(alpha: 0.15),
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Text(r.status.label, style: TextStyle(color: color)),
+                  child: Text(label, style: TextStyle(color: color)),
                 ),
               ],
             ),
             const SizedBox(height: 8),
             Text('${formatDate(r.startAt)} ${formatTime(r.startAt)} – $end'),
             Text('Tablice: ${r.plateNumber}'),
-            if (r.status.canCancel)
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton.icon(
-                  icon: const Icon(Icons.close),
-                  label: const Text('Otkaži'),
-                  onPressed: onCancel,
-                ),
-              ),
+            if (s != null) ...[
+              Text('Parkirano od ${formatTime(s.startedAt)}'
+                  '${s.endedAt != null ? ' do ${formatTime(s.endedAt!)}' : ''}'
+                  '${s.startedByDevice ? ' (senzor)' : ''}'),
+              if (s.amount != null)
+                Text('${s.status == SessionStatus.zavrsena ? 'Plaćeno' : 'Za plaćanje'}: '
+                    '${formatDin(s.amount!)}',
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+              if (s.resolutionNote != null) Text('Napomena operatera: ${s.resolutionNote}'),
+            ],
+            if (r.status == ReservationStatus.potvrdjena && !canStart && now.isBefore(r.startAt))
+              Text('Parkiranje možete započeti od '
+                  '${formatTime(r.startAt.subtract(_earlyStart))}.',
+                  style: const TextStyle(color: Colors.grey)),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+              spacing: 8,
+              children: [
+                if (r.status.canCancel)
+                  TextButton.icon(
+                      icon: const Icon(Icons.close), label: const Text('Otkaži'), onPressed: onCancel),
+                if (canStart)
+                  FilledButton.icon(
+                      icon: const Icon(Icons.play_arrow),
+                      label: const Text('Započni parkiranje'),
+                      onPressed: onStart),
+                if (s != null && s.status == SessionStatus.aktivna && s.endedAt == null)
+                  FilledButton.icon(
+                      icon: const Icon(Icons.stop),
+                      label: const Text('Završi parkiranje'),
+                      onPressed: onEnd),
+                if (waiting)
+                  FilledButton.icon(
+                      icon: const Icon(Icons.payment), label: const Text('Plati'), onPressed: onPay),
+              ],
+            ),
+            ),
           ],
         ),
       ),
     );
   }
 }
+
+// PLACANJE
+
+// prozor za simulirano placanje
+// takodje i simulacija odbijene kartice
+Future<void> payDialog(BuildContext context, Session session) async {
+  final api = ParkingApi(context.read<ApiClient>());
+  final messenger = ScaffoldMessenger.of(context);
+  var decline = false;
+  var paying = false;
+
+  final payment = await showDialog<Payment>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setState) => AlertDialog(
+        title: const Text('Plaćanje'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('${session.lotName} – mesto ${session.spotNumber}'),
+            const SizedBox(height: 8),
+            Text('Iznos: ${formatDin(session.amount ?? 0)}',
+                style: Theme.of(ctx).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            const Text('Plaćanje je simulirano, podaci o kartici se ne unose.'),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: decline,
+              onChanged: paying ? null : (v) => setState(() => decline = v!),
+              title: const Text('Simuliraj odbijenu karticu'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+              onPressed: paying ? null : () => Navigator.pop(ctx), child: const Text('Kasnije')),
+          FilledButton(
+            onPressed: paying
+                ? null
+                : () async {
+                    setState(() => paying = true);
+                    try {
+                      final p = await api.pay(session.id, decline: decline);
+                      if (ctx.mounted) Navigator.pop(ctx, p);
+                    } on ApiException catch (e) {
+                      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+                      if (ctx.mounted) Navigator.pop(ctx);
+                    }
+                  },
+            child: paying
+                ? const SizedBox(
+                    width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Text('Plati'),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  if (payment == null) return;
+  messenger.showSnackBar(SnackBar(
+    backgroundColor: payment.success ? Colors.green : Colors.red,
+    content: Text(payment.success
+        ? 'Plaćeno ${formatDin(payment.amount)}. Hvala!'
+        : 'Plaćanje nije uspelo: ${payment.failureReason ?? 'odbijeno'}. Možete pokušati ponovo.'),
+  ));
+}
+
+// ISTORIJA PARKIRANJA I PLACANJA
+
+class HistoryScreen extends StatefulWidget {
+  const HistoryScreen({super.key});
+
+  @override
+  State<HistoryScreen> createState() => _HistoryScreenState();
+}
+
+class _HistoryScreenState extends State<HistoryScreen> {
+  late Future<(List<Session>, List<Payment>)> _data;
+
+  @override
+  void initState() {
+    super.initState();
+    _data = _load();
+  }
+
+  Future<(List<Session>, List<Payment>)> _load() async {
+    final api = ParkingApi(context.read<ApiClient>());
+    return (await api.mySessions(), await api.myPayments());
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _data = _load();
+    });
+    await _data;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final title = Theme.of(context).textTheme.titleMedium;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Istorija i kazne')),
+      body: FutureBuilder(
+        future: _data,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
+          final (sessions, payments) = snapshot.data!;
+          // ukupno uspesno placeno
+          final total = payments.where((p) => p.success).fold(0.0, (sum, p) => sum + p.amount);
+
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Text('Parkiranja (${sessions.length})', style: title),
+                if (sessions.isEmpty) const Text('Još niste parkirali.'),
+                for (final s in sessions)
+                  Card(
+                    child: ListTile(
+                      title: Text('${s.lotName} – mesto ${s.spotNumber}'),
+                      subtitle: Text('${formatDate(s.startedAt)} ${formatTime(s.startedAt)}'
+                          '${s.endedAt != null ? ' – ${formatTime(s.endedAt!)}' : ' – u toku'}'
+                          ' · ${s.plateNumber}\n'
+                          '${s.awaitingPayment ? 'Čeka plaćanje' : s.status.label}'),
+                      isThreeLine: true,
+                      trailing: s.awaitingPayment
+                          ? FilledButton(
+                              onPressed: () async {
+                                await payDialog(context, s);
+                                _refresh();
+                              },
+                              child: Text('Plati ${formatDin(s.amount ?? 0)}'))
+                          : Text(s.amount == null ? '' : formatDin(s.amount!),
+                              style: const TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                const Divider(height: 32),
+                Text('Plaćanja · ukupno plaćeno ${formatDin(total)}', style: title),
+                if (payments.isEmpty) const Text('Nema plaćanja.'),
+                for (final p in payments)
+                  ListTile(
+                    leading: Icon(p.success ? Icons.check_circle : Icons.cancel,
+                        color: p.success ? Colors.green : Colors.red),
+                    title: Text(formatDin(p.amount)),
+                    subtitle: Text('${formatDate(p.createdAt)} ${formatTime(p.createdAt)}'
+                        '${p.success ? '' : ' · ${p.failureReason ?? 'odbijeno'}'}'),
+                  ),
+                const Divider(height: 32),
+                Text('Kazne', style: title),
+                const Text('',
+                    style: TextStyle(color: Colors.grey)),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// pitanje da/ne
+Future<bool> confirm(BuildContext context, String title, String text, {required String yes}) async =>
+    await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(text),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Ne')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(yes)),
+        ],
+      ),
+    ) ==
+    true;

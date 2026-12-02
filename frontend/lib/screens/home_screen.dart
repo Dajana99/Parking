@@ -80,6 +80,7 @@ class HomeScreen extends StatelessWidget {
   static Widget? _screenFor(UserRole role, String title) => switch ((role, title)) {
         (UserRole.vozac, 'Lokacije i mesta') => const LotsScreen(),
         (UserRole.vozac, 'Moje rezervacije') => const MyReservationsScreen(),
+        (UserRole.vozac, 'Istorija i kazne') => const HistoryScreen(),
         (UserRole.operater, 'Zauzetost') => const LotsScreen(),
         (UserRole.operater, 'Status mesta') => const StaffLotsScreen(admin: false),
         (UserRole.administrator, 'Lokacije, mesta i cenovnici') =>

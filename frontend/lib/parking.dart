@@ -126,6 +126,70 @@ class Reservation {
         status = ReservationStatus.fromApi(json['status'] as String);
 }
 
+// stanje parkiranja
+enum SessionStatus {
+  aktivna('AKTIVNA', 'Parkiranje u toku'),
+  placanjeNeuspesno('PLACANJE_NEUSPESNO', 'Plaćanje neuspešno'),
+  zavrsena('ZAVRSENA', 'Završeno i plaćeno');
+
+  const SessionStatus(this.apiValue, this.label);
+  final String apiValue;
+  final String label;
+
+  static SessionStatus fromApi(String value) =>
+      values.firstWhere((s) => s.apiValue == value, orElse: () => aktivna);
+}
+
+// parking sesija - nastaje kad vozac zapocne parkiranje po rezervaciji
+class Session {
+  final int id;
+  final int reservationId;
+  final String lotName;
+  final String spotNumber;
+  final String plateNumber;
+  final DateTime startedAt;
+  final DateTime? endedAt; // null dok parkiranje traje
+  final double? amount; // obracunat iznos
+  final SessionStatus status;
+  final bool startedByDevice; // parkiranje je zapoceo senzor
+  final bool awaitingPayment; // vozilo je izaslo sa parkinga, a placanje jos nije uspelo
+  final String? resolutionNote; // napomena operatera
+
+  Session.fromJson(Map<String, dynamic> json)
+      : id = (json['id'] as num).toInt(),
+        reservationId = (json['reservationId'] as num).toInt(),
+        lotName = json['lotName'] as String,
+        spotNumber = json['spotNumber'] as String,
+        plateNumber = json['plateNumber'] as String,
+        startedAt = DateTime.parse(json['startedAt'] as String).toLocal(),
+        endedAt = json['endedAt'] == null
+            ? null
+            : DateTime.parse(json['endedAt'] as String).toLocal(),
+        amount = (json['amount'] as num?)?.toDouble(),
+        status = SessionStatus.fromApi(json['status'] as String),
+        startedByDevice = json['startedBy'] == 'UREDJAJ',
+        awaitingPayment = json['awaitingPayment'] as bool,
+        resolutionNote = json['resolutionNote'] as String?;
+}
+
+// jedan pokusaj placanja (uspesan ili odbijen)
+class Payment {
+  final int id;
+  final int? sessionId;
+  final double amount;
+  final bool success;
+  final String? failureReason;
+  final DateTime createdAt;
+
+  Payment.fromJson(Map<String, dynamic> json)
+      : id = (json['id'] as num).toInt(),
+        sessionId = (json['sessionId'] as num?)?.toInt(),
+        amount = (json['amount'] as num).toDouble(),
+        success = json['status'] == 'USPESNO',
+        failureReason = json['failureReason'] as String?,
+        createdAt = DateTime.parse(json['createdAt'] as String).toLocal();
+}
+
 //
 
 class ParkingApi {
@@ -186,7 +250,45 @@ class ParkingApi {
   // POST /api/reservations/{id}/cancel - otkazivanje rezervacije
   Future<void> cancelReservation(int id) => _api.post('/reservations/$id/cancel');
 
+  // PARKIRANJE I PLACANJE (vozac)
+
+  // GET /api/sessions/my - moja parkiranja
+  Future<List<Session>> mySessions() async {
+    final list = await _api.get('/sessions/my') as List;
+    return list.map((e) => Session.fromJson(e)).toList()
+      ..sort((a, b) => b.startedAt.compareTo(a.startedAt));
+  }
+
+  // POST /api/sessions/start - pocetak parkiranja po rezervaciji
+  Future<Session> startParking(int reservationId) async =>
+      Session.fromJson(await _api.post('/sessions/start', {'reservationId': reservationId}));
+
+  // POST /api/sessions/{id}/end - kraj parkiranja, vraca obracunat iznos
+  Future<Session> endParking(int sessionId) async =>
+      Session.fromJson(await _api.post('/sessions/$sessionId/end'));
+
+  // POST /api/payments - simulirano placanje (decline = "odbijena kartica")
+  Future<Payment> pay(int sessionId, {bool decline = false}) async => Payment.fromJson(
+      await _api.post('/payments', {'sessionId': sessionId, 'simulateDecline': decline}));
+
+  // GET /api/payments/my - istorija placanja
+  Future<List<Payment>> myPayments() async {
+    final list = await _api.get('/payments/my') as List;
+    return list.map((e) => Payment.fromJson(e)).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
   // OPERATER I ADMIN
+
+  // GET /api/sessions?status= - parkiranja (npr sa neuspesnim placanjem)
+  Future<List<Session>> searchSessions(SessionStatus status) async {
+    final list = await _api.get('/sessions?status=${status.apiValue}') as List;
+    return list.map((e) => Session.fromJson(e)).toList();
+  }
+
+  // POST /api/sessions/{id}/resolve - operater zatvara slucaj neuspesnog placanja
+  Future<void> resolveSession(int sessionId, String note) =>
+      _api.post('/sessions/$sessionId/resolve', {'note': note.trim()});
 
   // GET /api/reservations?lotId=&status=&from=&to= - sve rezervacije
   Future<List<Reservation>> searchReservations(
