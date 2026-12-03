@@ -3,6 +3,10 @@ package com.smartpark.payment;
 import com.smartpark.common.exception.ConflictException;
 import com.smartpark.payment.dto.PaymentRequest;
 import com.smartpark.payment.dto.PaymentResponse;
+import com.smartpark.penalty.Penalty;
+import com.smartpark.penalty.PenaltyService;
+import com.smartpark.penalty.PenaltyStatus;
+import com.smartpark.penalty.PenaltyType;
 import com.smartpark.reservation.Reservation;
 import com.smartpark.session.ParkingSession;
 import com.smartpark.session.ParkingSessionService;
@@ -29,13 +33,15 @@ class PaymentServiceTest {
 
     @Mock PaymentRepository paymentRepository;
     @Mock ParkingSessionService sessionService;
+    @Mock PenaltyService penaltyService;
 
     PaymentService service;
     ParkingSession session;
 
     @BeforeEach
     void setUp() {
-        service = new PaymentService(paymentRepository, sessionService, new PaymentSimulator(BigDecimal.ZERO));
+        service = new PaymentService(paymentRepository, sessionService, penaltyService,
+                new PaymentSimulator(BigDecimal.ZERO));
 
         Reservation r = new Reservation();
         r.setId(100L);
@@ -58,7 +64,7 @@ class PaymentServiceTest {
         endedWithAmount("180.00");
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        PaymentResponse res = service.pay(DRIVER, new PaymentRequest(50L, null));
+        PaymentResponse res = service.pay(DRIVER, new PaymentRequest(50L, null, null));
 
         assertThat(res.status()).isEqualTo(PaymentStatus.USPESNO);
         assertThat(res.amount()).isEqualByComparingTo("180.00");
@@ -72,7 +78,7 @@ class PaymentServiceTest {
         endedWithAmount("180.00");
         when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
 
-        PaymentResponse res = service.pay(DRIVER, new PaymentRequest(50L, true));
+        PaymentResponse res = service.pay(DRIVER, new PaymentRequest(50L, null, true));
 
         assertThat(res.status()).isEqualTo(PaymentStatus.NEUSPESNO);
         assertThat(res.failureReason()).isNotBlank();
@@ -84,7 +90,7 @@ class PaymentServiceTest {
     void placanjeDokParkiranjeTrajeVraca409() {
         when(sessionService.getOwned(50L, DRIVER)).thenReturn(session); // endedAt == null
 
-        assertThatThrownBy(() -> service.pay(DRIVER, new PaymentRequest(50L, null)))
+        assertThatThrownBy(() -> service.pay(DRIVER, new PaymentRequest(50L, null, null)))
                 .isInstanceOf(ConflictException.class);
         verifyNoInteractions(paymentRepository);
     }
@@ -94,8 +100,59 @@ class PaymentServiceTest {
         endedWithAmount("180.00");
         session.transitionTo(SessionStatus.ZAVRSENA);
 
-        assertThatThrownBy(() -> service.pay(DRIVER, new PaymentRequest(50L, null)))
+        assertThatThrownBy(() -> service.pay(DRIVER, new PaymentRequest(50L, null, null)))
                 .isInstanceOf(ConflictException.class);
+    }
+
+    // ---------------------------------------------------------------- kazne (FR-24)
+
+    private Penalty penalty() {
+        Penalty p = new Penalty(session.getReservation(), PenaltyType.NEISKORISCENA_REZERVACIJA,
+                new BigDecimal("300.00"), NOW);
+        p.setId(9L);
+        when(penaltyService.getOwned(9L, DRIVER)).thenReturn(p);
+        return p;
+    }
+
+    @Test
+    void placanjeKazneJeOznacavaKaoPlacenu() {
+        Penalty p = penalty();
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        PaymentResponse res = service.pay(DRIVER, new PaymentRequest(null, 9L, null));
+
+        assertThat(res.status()).isEqualTo(PaymentStatus.USPESNO);
+        assertThat(res.penaltyId()).isEqualTo(9L);
+        assertThat(p.getStatus()).isEqualTo(PenaltyStatus.PLACENA);
+    }
+
+    @Test
+    void odbijenoPlacanjeKazneOstavljaKazniNeplacenu() {
+        Penalty p = penalty();
+        when(paymentRepository.save(any())).thenAnswer(inv -> inv.getArgument(0));
+
+        PaymentResponse res = service.pay(DRIVER, new PaymentRequest(null, 9L, true));
+
+        assertThat(res.status()).isEqualTo(PaymentStatus.NEUSPESNO);
+        assertThat(p.getStatus()).isEqualTo(PenaltyStatus.NEPLACENA);
+    }
+
+    @Test
+    void ponistenaKaznaSeNePlaca() {
+        Penalty p = penalty();
+        p.voidBy(2L, "neosnovano", NOW);
+
+        assertThatThrownBy(() -> service.pay(DRIVER, new PaymentRequest(null, 9L, null)))
+                .isInstanceOf(ConflictException.class);
+        verifyNoInteractions(paymentRepository);
+    }
+
+    @Test
+    void zahtevMoraImatiTacnoJedanCilj() {
+        assertThat(new PaymentRequest(1L, null, null).isExactlyOneTarget()).isTrue();
+        assertThat(new PaymentRequest(null, 1L, null).isExactlyOneTarget()).isTrue();
+        assertThat(new PaymentRequest(1L, 1L, null).isExactlyOneTarget()).isFalse();
+        assertThat(new PaymentRequest(null, null, null).isExactlyOneTarget()).isFalse();
     }
 
     @Test
