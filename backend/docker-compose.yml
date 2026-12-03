@@ -1,9 +1,14 @@
-# Za sada samo baza. Backend, Mosquitto i simulator se dodaju kasnije (spec. 6.1).
-# Pokretanje: docker compose up -d   (cita vrednosti iz .env u istom folderu)
+# SmartPark - PostgreSQL baza i backend. Vrednosti se citaju iz .env u ovom folderu.
+#
+#   docker compose up -d                      samo baza (backend se pokrece iz IDE-a ili mvn spring-boot:run)
+#   docker compose --profile app up -d --build   baza + backend na http://localhost:8080
+#
+# Mosquitto (MQTT) i IoT simulator se dodaju u IoT fazi (spec. 7).
 services:
   db:
     image: postgres:16-alpine
     container_name: smartpark-db
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${DB_NAME:-smartpark}
       POSTGRES_USER: ${DB_USER:-smartpark}
@@ -17,6 +22,22 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  backend:
+    profiles: ["app"]
+    build: .
+    container_name: smartpark-backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # u Compose mrezi baza je dostupna pod imenom servisa, na unutrasnjem portu
+      DB_HOST: db
+      DB_PORT: 5432
+    ports:
+      - "8080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   smartpark-db-data:
