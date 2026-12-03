@@ -1,0 +1,863 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../api.dart';
+import '../parking.dart';
+import 'lots_screen.dart';
+import 'reservation_screens.dart';
+
+// Ekrani za OPERATERA i ADMINA
+// admin: true  -> upravlja lokacijama, mestima i cenovnicimaa
+// admin: false -> operater - stavlja mesta van upotrebe i vraca ih u upotrebu
+
+// LISTA LOKACIJA
+
+class StaffLotsScreen extends StatefulWidget {
+  const StaffLotsScreen({super.key, required this.admin});
+  final bool admin;
+
+  @override
+  State<StaffLotsScreen> createState() => _StaffLotsScreenState();
+}
+
+class _StaffLotsScreenState extends State<StaffLotsScreen> {
+  late Future<List<Lot>> _lots;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
+
+  @override
+  void initState() {
+    super.initState();
+    _lots = _load();
+  }
+
+  Future<List<Lot>> _load() => _api.lots(includeInactive: widget.admin);
+
+  Future<void> _refresh() async {
+    setState(() {
+      _lots = _load();
+    });
+    await _lots;
+  }
+
+  // nova lokacija ili izmena postojece
+  Future<void> _editLot([Lot? lot]) async {
+    final name = TextEditingController(text: lot?.name);
+    final address = TextEditingController(text: lot?.address);
+    final capacity = TextEditingController(text: lot?.capacity.toString());
+    final saved = await showFormDialog(
+      context,
+      title: lot == null ? 'Nova lokacija' : 'Izmena lokacije',
+      fields: [
+        TextFormField(
+          controller: name,
+          decoration: const InputDecoration(labelText: 'Naziv'),
+          validator: (v) => _required(v, 'Naziv', max: 100),
+        ),
+        TextFormField(
+          controller: address,
+          decoration: const InputDecoration(labelText: 'Adresa'),
+          validator: (v) => _required(v, 'Adresa', max: 255),
+        ),
+        TextFormField(
+          controller: capacity,
+          decoration: const InputDecoration(labelText: 'Kapacitet (broj mesta)'),
+          keyboardType: TextInputType.number,
+          validator: (v) => _intInRange(v, 1, 5000),
+        ),
+      ],
+      onSave: () => lot == null
+          ? _api.createLot(name.text, address.text, int.parse(capacity.text))
+          : _api.updateLot(lot.id, name.text, address.text, int.parse(capacity.text)),
+    );
+    if (saved) _refresh();
+  }
+
+  // aktiviranje / deaktiviranje lokacije
+  Future<void> _toggleActive(Lot lot) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await _api.setLotActive(lot.id, !lot.active);
+      messenger.showSnackBar(SnackBar(
+          content: Text(lot.active ? 'Lokacija je deaktivirana.' : 'Lokacija je aktivirana.')));
+    } on ApiException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
+    _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.admin ? 'Lokacije, mesta i cenovnici' : 'Status mesta')),
+      floatingActionButton: widget.admin
+          ? FloatingActionButton.extended(
+              onPressed: () => _editLot(),
+              icon: const Icon(Icons.add),
+              label: const Text('Nova lokacija'),
+            )
+          : null,
+      body: FutureBuilder(
+        future: _lots,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
+          final lots = snapshot.data!;
+          if (lots.isEmpty) return const Center(child: Text('Još nema nijedne lokacije.'));
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+              children: [
+                for (final lot in lots)
+                  Card(
+                    color: lot.active ? null : Colors.grey.shade200,
+                    child: ListTile(
+                      leading: const Icon(Icons.local_parking, size: 36),
+                      title: Text(lot.name + (lot.active ? '' : ' (neaktivna)'),
+                          style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text('${lot.address}\n'
+                          'Mesta: ${lot.totalSpots} od ${lot.capacity}, slobodno: ${lot.freeSpots}'),
+                      isThreeLine: true,
+                      trailing: widget.admin
+                          ? PopupMenuButton<String>(
+                              onSelected: (v) => v == 'edit' ? _editLot(lot) : _toggleActive(lot),
+                              itemBuilder: (_) => [
+                                const PopupMenuItem(value: 'edit', child: Text('Izmeni')),
+                                PopupMenuItem(
+                                    value: 'toggle',
+                                    child: Text(lot.active ? 'Deaktiviraj' : 'Aktiviraj')),
+                              ],
+                            )
+                          : const Icon(Icons.chevron_right),
+                      onTap: () async {
+                        await Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                                builder: (_) => ManageLotScreen(lot: lot, admin: widget.admin)));
+                        _refresh(); // broj mesta se mozda promenio
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// UPRAVLJANJE LOKACIJOM
+
+class ManageLotScreen extends StatefulWidget {
+  const ManageLotScreen({super.key, required this.lot, required this.admin});
+  final Lot lot;
+  final bool admin;
+
+  @override
+  State<ManageLotScreen> createState() => _ManageLotScreenState();
+}
+
+class _ManageLotScreenState extends State<ManageLotScreen> {
+  late Future<(List<Spot>, List<PriceList>)> _data;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
+
+  @override
+  void initState() {
+    super.initState();
+    _data = _load();
+  }
+
+  // mesta i za admina sve verzije cenvnika
+  Future<(List<Spot>, List<PriceList>)> _load() async {
+    final spots = await _api.spots(widget.lot.id);
+    final prices = widget.admin ? await _api.priceHistory(widget.lot.id) : <PriceList>[];
+    return (spots, prices);
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _data = _load();
+    });
+    await _data;
+  }
+
+  //  MESTA
+
+  Future<void> _addSpot() async {
+    final number = TextEditingController();
+    final saved = await showFormDialog(
+      context,
+      title: 'Novo mesto',
+      fields: [
+        TextFormField(
+          controller: number,
+          decoration: const InputDecoration(labelText: 'Oznaka mesta', hintText: 'npr. A11'),
+          validator: _spotNumber,
+        ),
+      ],
+      onSave: () => _api.createSpot(widget.lot.id, number.text),
+    );
+    if (saved) _refresh();
+  }
+
+  Future<void> _addSpots() async {
+    final prefix = TextEditingController(text: 'A');
+    final count = TextEditingController(text: '10');
+    final saved = await showFormDialog(
+      context,
+      title: 'Više mesta odjednom',
+      fields: [
+        const Text('Npr. prefiks „A” i broj 10 pravi A1 … A10. Oznake koje već postoje se preskaču.'),
+        TextFormField(
+          controller: prefix,
+          decoration: const InputDecoration(labelText: 'Prefiks (do 5 slova, može i prazno)'),
+          validator: (v) => RegExp(r'^[A-Za-z]{0,5}$').hasMatch((v ?? '').trim())
+              ? null
+              : 'Prefiks sme da ima do 5 slova.',
+        ),
+        TextFormField(
+          controller: count,
+          decoration: const InputDecoration(labelText: 'Broj mesta'),
+          keyboardType: TextInputType.number,
+          validator: (v) => _intInRange(v, 1, 500),
+        ),
+      ],
+      onSave: () => _api.createSpots(widget.lot.id, prefix.text, int.parse(count.text)),
+    );
+    if (saved) _refresh();
+  }
+
+  Future<void> _renameSpot(Spot spot) async {
+    final number = TextEditingController(text: spot.spotNumber);
+    final saved = await showFormDialog(
+      context,
+      title: 'Nova oznaka za ${spot.spotNumber}',
+      fields: [
+        TextFormField(
+          controller: number,
+          decoration: const InputDecoration(labelText: 'Oznaka mesta'),
+          validator: _spotNumber,
+        ),
+      ],
+      onSave: () => _api.renameSpot(spot.id, number.text),
+    );
+    if (saved) _refresh();
+  }
+
+  // mesto van upotrebe (uz razlog) ili vracanje u upotrebu
+  Future<void> _toggleOutOfService(Spot spot) async {
+    if (spot.status == SpotStatus.vanUpotrebe) {
+      final saved = await showFormDialog(
+        context,
+        title: 'Vratiti ${spot.spotNumber} u upotrebu?',
+        fields: [Text('Razlog bio: ${spot.outOfServiceReason ?? '-'}')],
+        saveLabel: 'Vrati u upotrebu',
+        onSave: () => _api.setSpotOutOfService(spot.id, false),
+      );
+      if (saved) _refresh();
+      return;
+    }
+    final reason = TextEditingController();
+    final saved = await showFormDialog(
+      context,
+      title: 'Mesto ${spot.spotNumber} van upotrebe',
+      fields: [
+        TextFormField(
+          controller: reason,
+          decoration: const InputDecoration(labelText: 'Razlog', hintText: 'npr. oštećen senzor'),
+          validator: (v) => _required(v, 'Razlog', max: 255),
+        ),
+      ],
+      saveLabel: 'Stavi van upotrebe',
+      onSave: () => _api.setSpotOutOfService(spot.id, true, reason: reason.text),
+    );
+    if (saved) _refresh();
+  }
+
+  // klik na mesto - mali popup sa akcijama
+  void _spotActions(Spot spot) {
+    showDialog(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text('Mesto ${spot.spotNumber}'),
+        children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+              child: Text(spot.status.label +
+                  (spot.outOfServiceReason != null ? ' – ${spot.outOfServiceReason}' : '')),
+            ),
+            if (widget.admin)
+              ListTile(
+                leading: const Icon(Icons.edit),
+                title: const Text('Promeni oznaku'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _renameSpot(spot);
+                },
+              ),
+            ListTile(
+              leading: Icon(spot.status == SpotStatus.vanUpotrebe ? Icons.check_circle : Icons.block),
+              title: Text(spot.status == SpotStatus.vanUpotrebe
+                  ? 'Vrati u upotrebu'
+                  : 'Stavi van upotrebe'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _toggleOutOfService(spot);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  // CENOVNIK
+
+  Future<void> _newPriceList(PriceList? current) async {
+    String text(double? v) => v == null ? '' : v.toString();
+    final perHour = TextEditingController(text: text(current?.pricePerHour));
+    final minCharge = TextEditingController(text: text(current?.minCharge));
+    final overstay = TextEditingController(text: text(current?.overstayFine));
+    final noShow = TextEditingController(text: text(current?.noShowFine));
+    DateTime? validFrom; // null = vazi odmah
+
+    final saved = await showFormDialog(
+      context,
+      title: 'Novi cenovnik',
+      fields: [
+        _moneyField(perHour, 'Cena po satu (din)'),
+        _moneyField(minCharge, 'Minimalna naplata (din)'),
+        _moneyField(overstay, 'Kazna za prekoračenje (din)'),
+        _moneyField(noShow, 'Kazna za neiskorišćenu rezervaciju (din)'),
+        _ValidFromPicker(onChanged: (t) => validFrom = t),
+      ],
+      onSave: () => _api.createPriceList(
+        widget.lot.id,
+        pricePerHour: _money(perHour.text),
+        minCharge: _money(minCharge.text),
+        overstayFine: _money(overstay.text),
+        noShowFine: _money(noShow.text),
+        validFrom: validFrom,
+      ),
+    );
+    if (saved) _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.lot.name)),
+      body: FutureBuilder(
+        future: _data,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
+          final (spots, prices) = snapshot.data!;
+          // vazeci cenovnik = najnoviji koji je vec poceo da vazi
+          final now = DateTime.now();
+          final current = prices.where((p) => !p.validFrom.isAfter(now)).firstOrNull;
+
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Text('${widget.lot.address} · kapacitet ${widget.lot.capacity}'),
+                const SizedBox(height: 16),
+                Text('Mesta (${spots.length})', style: Theme.of(context).textTheme.titleMedium),
+                const SizedBox(height: 4),
+                Text(widget.admin
+                    ? 'Kliknite na mesto da promenite oznaku ili ga stavite van upotrebe.'
+                    : 'Kliknite na mesto da ga stavite van upotrebe ili vratite u upotrebu.'),
+                const SizedBox(height: 8),
+                const SpotLegend(),
+                const SizedBox(height: 12),
+                if (spots.isEmpty) const Text('Na ovoj lokaciji još nema mesta.'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final s in spots)
+                      InkWell(
+                        onTap: () => _spotActions(s),
+                        child: Container(
+                          width: 64,
+                          height: 48,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: spotColor(s.status),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(s.spotNumber,
+                              style: const TextStyle(
+                                  color: Colors.white, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                  ],
+                ),
+                if (widget.admin) ...[
+                  const SizedBox(height: 12),
+                  Wrap(spacing: 8, children: [
+                    OutlinedButton.icon(
+                        onPressed: _addSpot, icon: const Icon(Icons.add), label: const Text('Dodaj mesto')),
+                    OutlinedButton.icon(
+                        onPressed: _addSpots,
+                        icon: const Icon(Icons.playlist_add),
+                        label: const Text('Dodaj više mesta')),
+                  ]),
+                  const Divider(height: 40),
+                  Row(children: [
+                    Expanded(
+                        child: Text('Cenovnik', style: Theme.of(context).textTheme.titleMedium)),
+                    FilledButton.icon(
+                      onPressed: () => _newPriceList(current),
+                      icon: const Icon(Icons.price_change_outlined),
+                      label: const Text('Novi cenovnik'),
+                    ),
+                  ]),
+                  const SizedBox(height: 8),
+                  if (prices.isEmpty)
+                    const Text('Lokacija još nema cenovnik – vozači ne mogu da rezervišu dok se ne doda.'),
+                  for (final p in prices)
+                    Card(
+                      child: ListTile(
+                        title: Text('${formatDin(p.pricePerHour)}/h, minimum ${formatDin(p.minCharge)}'),
+                        subtitle: Text('Kazne: prekoračenje ${formatDin(p.overstayFine)}, '
+                            'neiskorišćena rezervacija ${formatDin(p.noShowFine)}\n'
+                            'Važi od ${formatDate(p.validFrom)} ${formatTime(p.validFrom)}'),
+                        isThreeLine: true,
+                        trailing: Text(
+                          identical(p, current) ? 'važi' : (p.validFrom.isAfter(now) ? 'budući' : 'stari'),
+                          style: TextStyle(
+                              color: identical(p, current) ? Colors.green : Colors.grey,
+                              fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// izbor od kada vazi novi cenovnik - "odmah" ili izabrani datum i vreme
+class _ValidFromPicker extends StatefulWidget {
+  const _ValidFromPicker({required this.onChanged});
+  final void Function(DateTime?) onChanged;
+
+  @override
+  State<_ValidFromPicker> createState() => _ValidFromPickerState();
+}
+
+class _ValidFromPickerState extends State<_ValidFromPicker> {
+  DateTime? _value;
+
+  Future<void> _pick() async {
+    final now = DateTime.now();
+    final date = await showDatePicker(
+        context: context, initialDate: now, firstDate: now, lastDate: DateTime(now.year + 2));
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(now));
+    if (time == null) return;
+    setState(() => _value = DateTime(date.year, date.month, date.day, time.hour, time.minute));
+    widget.onChanged(_value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final v = _value;
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      leading: const Icon(Icons.event),
+      title: const Text('Važi od'),
+      subtitle: Text(v == null ? 'odmah' : '${formatDate(v)} ${formatTime(v)}'),
+      trailing: v == null
+          ? null
+          : IconButton(
+              tooltip: 'Odmah',
+              icon: const Icon(Icons.close),
+              onPressed: () {
+                setState(() => _value = null);
+                widget.onChanged(null);
+              },
+            ),
+      onTap: _pick,
+    );
+  }
+}
+
+// PRETRAGA REZERVACIJA
+
+class ReservationsSearchScreen extends StatefulWidget {
+  const ReservationsSearchScreen({super.key});
+
+  @override
+  State<ReservationsSearchScreen> createState() => _ReservationsSearchScreenState();
+}
+
+class _ReservationsSearchScreenState extends State<ReservationsSearchScreen> {
+  List<Lot> _lots = [];
+  int? _lotId; // null = sve lokacije
+  ReservationStatus? _status; // null = svi statusi
+  DateTime? _day; // null = svi dani
+  late Future<List<Reservation>> _results;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
+
+  @override
+  void initState() {
+    super.initState();
+    _results = _search();
+    _api.lots().then((lots) {
+      if (mounted) setState(() => _lots = lots);
+    }).catchError((_) {}); // bez liste lokacija filter samo ostaje "Sve lokacije"
+  }
+
+  // izabrani dan - od 00:00 do 00:00 sledeceg dana (po pocetku rezervacije)
+  Future<List<Reservation>> _search() {
+    final day = _day;
+    return _api.searchReservations(
+      lotId: _lotId,
+      status: _status,
+      from: day,
+      to: day?.add(const Duration(days: 1)),
+    );
+  }
+
+  void _reload() {
+    setState(() {
+      _results = _search();
+    });
+  }
+
+  Future<void> _pickDay() async {
+    final now = DateTime.now();
+    final d = await showDatePicker(
+      context: context,
+      initialDate: _day ?? now,
+      firstDate: DateTime(now.year - 1),
+      lastDate: DateTime(now.year + 1),
+    );
+    if (d == null) return;
+    _day = DateTime(d.year, d.month, d.day);
+    _reload();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Rezervacije')),
+      body: Column(
+        children: [
+          // FILTERI
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                DropdownButton<int?>(
+                  value: _lotId,
+                  items: [
+                    const DropdownMenuItem(value: null, child: Text('Sve lokacije')),
+                    for (final l in _lots) DropdownMenuItem(value: l.id, child: Text(l.name)),
+                  ],
+                  onChanged: (v) {
+                    _lotId = v;
+                    _reload();
+                  },
+                ),
+                DropdownButton<ReservationStatus?>(
+                  value: _status,
+                  items: [
+                    const DropdownMenuItem(value: null, child: Text('Svi statusi')),
+                    for (final s in ReservationStatus.values)
+                      DropdownMenuItem(value: s, child: Text(s.label)),
+                  ],
+                  onChanged: (v) {
+                    _status = v;
+                    _reload();
+                  },
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.calendar_today, size: 18),
+                  label: Text(_day == null ? 'Svi dani' : formatDate(_day!)),
+                  onPressed: _pickDay,
+                ),
+                if (_day != null)
+                  IconButton(
+                    tooltip: 'Svi dani',
+                    icon: const Icon(Icons.close),
+                    onPressed: () {
+                      _day = null;
+                      _reload();
+                    },
+                  ),
+              ],
+            ),
+          ),
+          const Divider(),
+          // REZULTATI
+          Expanded(
+            child: FutureBuilder(
+              future: _results,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _reload);
+                final list = snapshot.data!;
+                if (list.isEmpty) return const Center(child: Text('Nema rezervacija za izabrane filtere.'));
+                return RefreshIndicator(
+                  onRefresh: () async => _reload(),
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    children: [
+                      Text('Pronađeno: ${list.length}'),
+                      for (final r in list)
+                        Card(
+                          child: ListTile(
+                            title: Text('${r.lotName} – mesto ${r.spotNumber}',
+                                style: const TextStyle(fontWeight: FontWeight.bold)),
+                            subtitle: Text(
+                                '${formatDate(r.startAt)} ${formatTime(r.startAt)} – '
+                                '${formatDate(r.endAt)} ${formatTime(r.endAt)}\n'
+                                'Tablice: ${r.plateNumber} · korisnik #${r.userId}'),
+                            isThreeLine: true,
+                            trailing: Text(r.status.label,
+                                style: TextStyle(color: reservationStatusColor(r.status))),
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// NEUSPELA PLACANJA - operater zatvara uz napomenu
+
+class FailedPaymentsScreen extends StatefulWidget {
+  const FailedPaymentsScreen({super.key});
+
+  @override
+  State<FailedPaymentsScreen> createState() => _FailedPaymentsScreenState();
+}
+
+class _FailedPaymentsScreenState extends State<FailedPaymentsScreen> {
+  late Future<List<Session>> _sessions;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
+
+  @override
+  void initState() {
+    super.initState();
+    _sessions = _api.searchSessions(SessionStatus.placanjeNeuspesno);
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _sessions = _api.searchSessions(SessionStatus.placanjeNeuspesno);
+    });
+    await _sessions;
+  }
+
+  Future<void> _resolve(Session s) async {
+    final note = TextEditingController();
+    final saved = await showFormDialog(
+      context,
+      title: 'Zatvaranje slučaja – mesto ${s.spotNumber}',
+      fields: [
+        Text('Tablice ${s.plateNumber}, iznos ${formatDin(s.amount ?? 0)}.'),
+        TextFormField(
+          controller: note,
+          decoration: const InputDecoration(
+              labelText: 'Napomena', hintText: 'npr. plaćeno gotovinom na kasi'),
+          validator: (v) => _required(v, 'Napomena', max: 500),
+        ),
+      ],
+      saveLabel: 'Zatvori slučaj',
+      onSave: () => _api.resolveSession(s.id, note.text),
+    );
+    if (saved) _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Neuspela plaćanja')),
+      body: FutureBuilder(
+        future: _sessions,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
+          final list = snapshot.data!;
+          if (list.isEmpty) return const Center(child: Text('Nema neuspelih plaćanja.'));
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                for (final s in list)
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.warning_amber, color: Colors.orange),
+                      title: Text('${s.lotName} – mesto ${s.spotNumber}',
+                          style: const TextStyle(fontWeight: FontWeight.bold)),
+                      subtitle: Text('Tablice: ${s.plateNumber}\n'
+                          '${formatDate(s.startedAt)} ${formatTime(s.startedAt)}'
+                          '${s.endedAt != null ? ' – ${formatTime(s.endedAt!)}' : ''}'
+                          ' · ${formatDin(s.amount ?? 0)}'),
+                      isThreeLine: true,
+                      trailing: FilledButton(
+                          onPressed: () => _resolve(s), child: const Text('Zatvori')),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// ZAJEDNICKO - dijalog sa formom
+
+Future<bool> showFormDialog(
+  BuildContext context, {
+  required String title,
+  required List<Widget> fields,
+  required Future<void> Function() onSave,
+  String saveLabel = 'Sačuvaj',
+}) async {
+  final result = await showDialog<bool>(
+    context: context,
+    builder: (_) => _FormDialog(title: title, fields: fields, onSave: onSave, saveLabel: saveLabel),
+  );
+  return result == true;
+}
+
+class _FormDialog extends StatefulWidget {
+  const _FormDialog(
+      {required this.title, required this.fields, required this.onSave, required this.saveLabel});
+  final String title;
+  final List<Widget> fields;
+  final Future<void> Function() onSave;
+  final String saveLabel;
+
+  @override
+  State<_FormDialog> createState() => _FormDialogState();
+}
+
+class _FormDialogState extends State<_FormDialog> {
+  final _formKey = GlobalKey<FormState>();
+  bool _saving = false;
+  String? _error;
+
+  Future<void> _save() async {
+    if (_saving || !_formKey.currentState!.validate()) return;
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    try {
+      await widget.onSave();
+      if (mounted) Navigator.pop(context, true);
+      return;
+    } on ApiException catch (e) {
+      setState(() => _error = e.message);
+    }
+    if (mounted) setState(() => _saving = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SizedBox(
+        width: 400,
+        child: Form(
+          key: _formKey,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final f in widget.fields)
+                  Padding(padding: const EdgeInsets.only(bottom: 12), child: f),
+                if (_error != null)
+                  Text(_error!, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+              ],
+            ),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+            onPressed: _saving ? null : () => Navigator.pop(context, false),
+            child: const Text('Otkaži')),
+        FilledButton(
+          onPressed: _saving ? null : _save,
+          child: _saving
+              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+              : Text(widget.saveLabel),
+        ),
+      ],
+    );
+  }
+}
+
+// ZAJEDNICKO - provere polja
+
+String? _required(String? v, String label, {required int max}) {
+  final t = (v ?? '').trim();
+  if (t.isEmpty) return '$label je obavezan.';
+  if (t.length > max) return '$label može imati najviše $max znakova.';
+  return null;
+}
+
+String? _intInRange(String? v, int min, int max) {
+  final n = int.tryParse((v ?? '').trim());
+  if (n == null || n < min || n > max) return 'Unesite ceo broj od $min do $max.';
+  return null;
+}
+
+String? _spotNumber(String? v) => RegExp(r'^[A-Za-z0-9-]{1,20}$').hasMatch((v ?? '').trim())
+    ? null
+    : 'Oznaka sme da sadrži slova, brojeve i crticu (do 20).';
+
+// iznos u dinarima: prihvata i zarez i tacku, najvise 2 decimale
+double _money(String v) => double.parse(v.trim().replaceAll(',', '.'));
+
+Widget _moneyField(TextEditingController c, String label) => TextFormField(
+      controller: c,
+      decoration: InputDecoration(labelText: label),
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      validator: (v) {
+        final t = (v ?? '').trim().replaceAll(',', '.');
+        if (!RegExp(r'^\d{1,8}(\.\d{1,2})?$').hasMatch(t)) {
+          return 'Unesite iznos, npr. 100 ili 99,50.';
+        }
+        return null;
+      },
+    );
+
