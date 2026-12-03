@@ -17,6 +17,13 @@ Java 21, Spring Boot 3.5, Maven, PostgreSQL + Flyway, Spring Security + JWT.
 
        mvn spring-boot:run
 
+   Ili sve u Docker-u (baza + backend):
+
+       docker compose --profile app up -d --build
+
+   Ako su u `.env` postavljeni `ADMIN_EMAIL` i `ADMIN_PASSWORD`, pri prvom pokretanju se pravi
+   administrator (registracija uvek pravi vozača). Ostale uloge administrator dodeljuje preko `/api/users`.
+
 Aplikacija se podiže na http://localhost:8080, a Swagger UI je na
 http://localhost:8080/swagger-ui.html. Flyway sam pravi tabele pri prvom pokretanju.
 
@@ -79,3 +86,49 @@ početku parkiranja, a najmanje `min_charge`. Ako je iznos 0, parkiranje se zatv
 Plaćanje je simulirano: `"simulateDecline": true` glumi odbijenu karticu, a
 `smartpark.payment.decline-above` odbija sve iznose iznad granice (0 = isključeno).
 Odbijeno plaćanje vraća 201 sa `status: NEUSPESNO` (ne grešku), da bi pokušaj ostao zapisan.
+
+Plaćanje kazne ide istim putem: `POST /api/payments` sa `{"penaltyId", "simulateDecline"?}`
+(popunjava se tačno jedno od `sessionId` i `penaltyId`).
+
+## Pretplate (FR-20 do FR-22)
+
+| Metoda | Putanja | Ko | Telo | Odgovor |
+|---|---|---|---|---|
+| GET | `/api/subscription-plans?lotId=` | svi prijavljeni | – | aktivni tipovi pretplata (admin: `&includeInactive=true`) |
+| POST | `/api/subscription-plans` | admin | `{"lotId","name","durationDays","price","active"?}` | 201 |
+| PUT | `/api/subscription-plans/{id}` | admin | isto | izmena; `active: false` povlači plan iz ponude |
+| POST | `/api/subscriptions` | vozač | `{"planId","simulateDecline"?}` | 201 AKTIVNA; 402 odbijena kartica; 409 već postoji aktivna za lokaciju |
+| GET | `/api/subscriptions/my` | vozač | – | moje pretplate |
+| POST | `/api/subscriptions/{id}/cancel` | vozač | – | OTKAZANA (bez povraćaja) |
+
+Pretplata važi od trenutka kupovine `durationDays` dana. Važeća pretplata za lokaciju pokriva
+celu cenu parkiranja koje je počelo u periodu važenja (iznos 0, `coveredBySubscriptionId`);
+kazne se i dalje plaćaju. Istekle pretplate planer prebacuje u ISTEKLA.
+
+## Kazne (FR-23, FR-24)
+
+| Metoda | Putanja | Ko | Telo | Odgovor |
+|---|---|---|---|---|
+| GET | `/api/penalties/my` | vozač | – | moje kazne |
+| GET | `/api/penalties?status=` | operater, admin | – | podrazumevano NEPLACENA |
+| POST | `/api/penalties/{id}/void` | operater | `{"reason"}` | PONISTENA; 409 ako je plaćena ili već poništena |
+
+Kazne nastaju automatski, iznos je iz cenovnika lokacije:
+
+- `NEISKORISCENA_REZERVACIJA` (`no_show_fine`) – rezervacija je istekla jer vozač nije stigao;
+- `PREKORACENJE` (`overstay_fine`) – parkiranje je završeno više od
+  `smartpark.penalty.overstay-tolerance-minutes` (podrazumevano 10) posle kraja rezervacije.
+
+## Moj nalog i nalozi (FR-04, FR-05, FR-19)
+
+| Metoda | Putanja | Ko | Telo | Odgovor |
+|---|---|---|---|---|
+| PUT | `/api/me` | svi | `{"name","currentPassword"?,"newPassword"?}` | 200; 400 pogrešna trenutna lozinka |
+| DELETE | `/api/me` | svi | `{"password"}` | 204; 400 pogrešna lozinka; 409 parkiranje u toku ili neplaćena kazna |
+| GET | `/api/me/history` | vozač | – | `{sessions, payments, penalties, subscriptions}` |
+| GET | `/api/users?role=` | admin | – | spisak naloga |
+| PUT | `/api/users/{id}/role` | admin | `{"role"}` | nova uloga važi odmah; 409 za sopstveni nalog |
+
+Brisanje naloga (spec. 8.2): briše se red u `users` (ime, e-mail, heš lozinke), registarske
+oznake se menjaju u `OBRISANO`, buduće rezervacije i aktivne pretplate se otkazuju, a veza
+rezervacija i pretplata sa korisnikom postaje NULL – iznosi ostaju za izveštaje.
