@@ -18,7 +18,8 @@ import java.util.Map;
  * Ogranicen je na poslovne pakete da ne bi smetao postojecem handleru za auth.
  */
 @RestControllerAdvice(basePackages = {"com.smartpark.lot", "com.smartpark.pricing", "com.smartpark.reservation",
-        "com.smartpark.session", "com.smartpark.payment"})
+        "com.smartpark.session", "com.smartpark.payment", "com.smartpark.subscription", "com.smartpark.penalty",
+        "com.smartpark.history"})
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class SmartParkExceptionHandler {
 

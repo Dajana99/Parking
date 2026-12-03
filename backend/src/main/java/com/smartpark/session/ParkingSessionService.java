@@ -5,6 +5,7 @@ import com.smartpark.common.exception.ForbiddenException;
 import com.smartpark.common.exception.NotFoundException;
 import com.smartpark.payment.Payment;
 import com.smartpark.payment.PaymentRepository;
+import com.smartpark.penalty.PenaltyService;
 import com.smartpark.pricing.PriceCalculator;
 import com.smartpark.pricing.PriceList;
 import com.smartpark.pricing.PriceListService;
@@ -12,6 +13,7 @@ import com.smartpark.reservation.Reservation;
 import com.smartpark.reservation.ReservationService;
 import com.smartpark.reservation.ReservationStatus;
 import com.smartpark.session.dto.SessionResponse;
+import com.smartpark.subscription.SubscriptionService;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -20,12 +22,16 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Parking sesije: FR-13 (pocetak), FR-14 (zavrsetak i obracun), FR-18 (neuspesno placanje).
  *
  * Tok: POTVRDJENA --start--> AKTIVNA --end (obracun, mesto se oslobadja)--> ceka placanje
  *      --placanje uspelo--> ZAVRSENA  |  --odbijeno--> PLACANJE_NEUSPESNO --ponovo / operater--> ZAVRSENA
+ *
+ * Obracun (FR-16): cena po cenovniku, osim ako vazeca pretplata za lokaciju pokriva parkiranje (FR-21);
+ * zavrsetak posle kraja rezervacije izdaje kaznu za prekoracenje (FR-23).
  *
  * Stanje rezervacije se menja iskljucivo kroz ReservationService (FR-12).
  * Metode *ByDevice su ulaz za IoT modul (F3): ocitavanje senzora pokrece i zavrsava parkiranje.
@@ -38,6 +44,8 @@ public class ParkingSessionService {
     private final PriceListService priceListService;
     private final PriceCalculator priceCalculator;
     private final PaymentRepository paymentRepository;
+    private final SubscriptionService subscriptionService;
+    private final PenaltyService penaltyService;
     private final Clock clock;
 
     public ParkingSessionService(ParkingSessionRepository sessionRepository,
@@ -45,12 +53,16 @@ public class ParkingSessionService {
                                  PriceListService priceListService,
                                  PriceCalculator priceCalculator,
                                  PaymentRepository paymentRepository,
+                                 SubscriptionService subscriptionService,
+                                 PenaltyService penaltyService,
                                  Clock clock) {
         this.sessionRepository = sessionRepository;
         this.reservationService = reservationService;
         this.priceListService = priceListService;
         this.priceCalculator = priceCalculator;
         this.paymentRepository = paymentRepository;
+        this.subscriptionService = subscriptionService;
+        this.penaltyService = penaltyService;
         this.clock = clock;
     }
 
@@ -113,6 +125,7 @@ public class ParkingSessionService {
         s.setAmount(calculateAmount(s, r, now));
 
         reservationService.releaseSpot(r.getId());
+        penaltyService.issueOverstayIfNeeded(r, now);
 
         if (s.getAmount().signum() == 0) {
             // nema sta da se naplati - belezimo placanje od 0 i zatvaramo sesiju
@@ -121,8 +134,14 @@ public class ParkingSessionService {
         }
     }
 
-    /** FR-16: cena iz trajanja i cenovnika koji je vazio na pocetku parkiranja. */
+    /** FR-16: cena iz trajanja i cenovnika koji je vazio na pocetku parkiranja, uz pretplatu. */
     BigDecimal calculateAmount(ParkingSession s, Reservation r, Instant endedAt) {
+        Optional<Long> subscriptionId = subscriptionService.findCoveringSubscriptionId(
+                r.getUserId(), r.getSpot().getLot().getId(), s.getStartedAt());
+        if (subscriptionId.isPresent()) {
+            s.setCoveredBySubscriptionId(subscriptionId.get());
+            return BigDecimal.ZERO.setScale(2);
+        }
         PriceList priceList = priceListService.validAt(r.getSpot().getLot().getId(), s.getStartedAt());
         return priceCalculator.parkingPrice(priceList, s.getStartedAt(), endedAt);
     }
