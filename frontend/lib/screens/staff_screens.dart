@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../api.dart';
+import '../auth.dart';
 import '../parking.dart';
 import 'lots_screen.dart';
 import 'reservation_screens.dart';
@@ -729,6 +730,363 @@ class _FailedPaymentsScreenState extends State<FailedPaymentsScreen> {
                       isThreeLine: true,
                       trailing: FilledButton(
                           onPressed: () => _resolve(s), child: const Text('Zatvori')),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// KAZNE - operater pregleda kazne i ponistava neosnovane uz obrazlozenje
+
+class PenaltiesScreen extends StatefulWidget {
+  const PenaltiesScreen({super.key});
+
+  @override
+  State<PenaltiesScreen> createState() => _PenaltiesScreenState();
+}
+
+class _PenaltiesScreenState extends State<PenaltiesScreen> {
+  PenaltyStatus _status = PenaltyStatus.neplacena;
+  late Future<List<Penalty>> _penalties;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
+
+  @override
+  void initState() {
+    super.initState();
+    _penalties = _api.searchPenalties(_status);
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _penalties = _api.searchPenalties(_status);
+    });
+    await _penalties;
+  }
+
+  Future<void> _void(Penalty p) async {
+    final reason = TextEditingController();
+    final saved = await showFormDialog(
+      context,
+      title: 'Poništavanje kazne',
+      fields: [
+        Text('${p.typeLabel}, ${formatDin(p.amount)}\n'
+            '${p.lotName} – mesto ${p.spotNumber}, tablice ${p.plateNumber}'),
+        TextFormField(
+          controller: reason,
+          decoration: const InputDecoration(
+              labelText: 'Obrazloženje', hintText: 'npr. kvar senzora, vozač je bio na mestu'),
+          validator: (v) => _required(v, 'Obrazloženje', max: 500),
+        ),
+      ],
+      saveLabel: 'Poništi kaznu',
+      onSave: () => _api.voidPenalty(p.id, reason.text),
+    );
+    if (saved) _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Kazne')),
+      body: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Row(children: [
+              const Text('Prikaži: '),
+              DropdownButton<PenaltyStatus>(
+                value: _status,
+                items: [
+                  for (final s in PenaltyStatus.values)
+                    DropdownMenuItem(value: s, child: Text(s.label)),
+                ],
+                onChanged: (v) {
+                  _status = v!;
+                  _refresh();
+                },
+              ),
+            ]),
+          ),
+          const Divider(),
+          Expanded(
+            child: FutureBuilder(
+              future: _penalties,
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
+                final list = snapshot.data!;
+                if (list.isEmpty) return const Center(child: Text('Nema kazni sa ovim statusom.'));
+                return RefreshIndicator(
+                  onRefresh: _refresh,
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    children: [
+                      for (final p in list)
+                        Card(
+                          child: ListTile(
+                            leading: const Icon(Icons.gavel),
+                            title: Text('${p.typeLabel} · ${formatDin(p.amount)}',
+                                style: const TextStyle(fontWeight: FontWeight.bold)),
+                            subtitle: Text('${p.lotName} – mesto ${p.spotNumber} · '
+                                'tablice ${p.plateNumber}\n'
+                                '${formatDate(p.createdAt)} ${formatTime(p.createdAt)}'
+                                '${p.reason != null ? ' · ${p.reason}' : ''}'),
+                            isThreeLine: true,
+                            trailing: p.status == PenaltyStatus.neplacena
+                                ? TextButton(
+                                    onPressed: () => _void(p), child: const Text('Poništi'))
+                                : null,
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// TIPOVI PRETPLATA - admin dodaje, menja i povlaci iz ponude
+
+class PlansScreen extends StatefulWidget {
+  const PlansScreen({super.key});
+
+  @override
+  State<PlansScreen> createState() => _PlansScreenState();
+}
+
+class _PlansScreenState extends State<PlansScreen> {
+  late Future<(List<SubscriptionPlan>, List<Lot>)> _data;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
+
+  @override
+  void initState() {
+    super.initState();
+    _data = _load();
+  }
+
+  Future<(List<SubscriptionPlan>, List<Lot>)> _load() async =>
+      (await _api.plans(includeInactive: true), await _api.lots());
+
+  Future<void> _refresh() async {
+    setState(() {
+      _data = _load();
+    });
+    await _data;
+  }
+
+  // novi tip ili izmena postojeceg
+  Future<void> _edit(List<Lot> lots, [SubscriptionPlan? plan]) async {
+    if (lots.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Prvo napravite bar jednu lokaciju.')));
+      return;
+    }
+    var lotId = plan?.lotId ?? lots.first.id;
+    final name = TextEditingController(text: plan?.name);
+    final days = TextEditingController(text: (plan?.durationDays ?? 30).toString());
+    final price = TextEditingController(text: plan?.price.toString());
+    final saved = await showFormDialog(
+      context,
+      title: plan == null ? 'Novi tip pretplate' : 'Izmena tipa pretplate',
+      fields: [
+        DropdownButtonFormField<int>(
+          value: lots.any((l) => l.id == lotId) ? lotId : null,
+          decoration: const InputDecoration(labelText: 'Lokacija'),
+          items: [for (final l in lots) DropdownMenuItem(value: l.id, child: Text(l.name))],
+          onChanged: (v) => lotId = v!,
+          validator: (v) => v == null ? 'Izaberite lokaciju.' : null,
+        ),
+        TextFormField(
+          controller: name,
+          decoration: const InputDecoration(labelText: 'Naziv', hintText: 'npr. Mesečna – Centar'),
+          validator: (v) => _required(v, 'Naziv', max: 100),
+        ),
+        TextFormField(
+          controller: days,
+          decoration: const InputDecoration(labelText: 'Trajanje (dana)'),
+          keyboardType: TextInputType.number,
+          validator: (v) => _intInRange(v, 1, 366),
+        ),
+        _moneyField(price, 'Cena (din)'),
+      ],
+      onSave: () => _api.savePlan(
+        id: plan?.id,
+        lotId: lotId,
+        name: name.text,
+        durationDays: int.parse(days.text.trim()),
+        price: _money(price.text),
+        active: plan?.active ?? true,
+      ),
+    );
+    if (saved) _refresh();
+  }
+
+  // povlacenje iz ponude / vracanje u ponudu (vec kupljene pretplate i dalje vaze)
+  Future<void> _toggleActive(SubscriptionPlan p) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await _api.savePlan(
+          id: p.id,
+          lotId: p.lotId,
+          name: p.name,
+          durationDays: p.durationDays,
+          price: p.price,
+          active: !p.active);
+    } on ApiException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
+    _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder(
+      future: _data,
+      builder: (context, snapshot) {
+        final ready = snapshot.connectionState == ConnectionState.done && !snapshot.hasError;
+        return Scaffold(
+          appBar: AppBar(title: const Text('Tipovi pretplata')),
+          floatingActionButton: ready
+              ? FloatingActionButton.extended(
+                  onPressed: () => _edit(snapshot.data!.$2),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Novi tip'),
+                )
+              : null,
+          body: () {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const Center(child: CircularProgressIndicator());
+            }
+            if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
+            final (plans, lots) = snapshot.data!;
+            if (plans.isEmpty) return const Center(child: Text('Još nema nijednog tipa pretplate.'));
+            return RefreshIndicator(
+              onRefresh: _refresh,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
+                children: [
+                  for (final p in plans)
+                    Card(
+                      color: p.active ? null : Colors.grey.shade200,
+                      child: ListTile(
+                        title: Text(p.name + (p.active ? '' : ' (nije u ponudi)'),
+                            style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text('${p.lotName} · ${p.durationDays} dana · ${formatDin(p.price)}'),
+                        trailing: PopupMenuButton<String>(
+                          onSelected: (v) => v == 'edit' ? _edit(lots, p) : _toggleActive(p),
+                          itemBuilder: (_) => [
+                            const PopupMenuItem(value: 'edit', child: Text('Izmeni')),
+                            PopupMenuItem(
+                                value: 'toggle',
+                                child: Text(p.active ? 'Povuci iz ponude' : 'Vrati u ponudu')),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            );
+          }(),
+        );
+      },
+    );
+  }
+}
+
+// NALOZI I ULOGE - admin menja ulogu korisnika
+
+class UsersScreen extends StatefulWidget {
+  const UsersScreen({super.key});
+
+  @override
+  State<UsersScreen> createState() => _UsersScreenState();
+}
+
+class _UsersScreenState extends State<UsersScreen> {
+  late Future<List<User>> _users;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
+
+  @override
+  void initState() {
+    super.initState();
+    _users = _api.users();
+  }
+
+  Future<void> _refresh() async {
+    setState(() {
+      _users = _api.users();
+    });
+    await _users;
+  }
+
+  Future<void> _changeRole(User u, UserRole role) async {
+    if (role == u.role) return;
+    final ok = await confirm(
+        context, 'Promena uloge', '${u.name} (${u.email}): ${u.role.label} → ${role.label}?',
+        yes: 'Promeni');
+    if (!ok || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await _api.changeRole(u.id, role);
+      messenger.showSnackBar(SnackBar(content: Text('${u.name} je sada ${role.label.toLowerCase()}.')));
+    } on ApiException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    }
+    _refresh();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final me = context.read<AuthProvider>().user!;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Nalozi i uloge')),
+      body: FutureBuilder(
+        future: _users,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
+          final list = snapshot.data!;
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                Text('Ukupno naloga: ${list.length}. Novi korisnici se registruju kao vozači.'),
+                const SizedBox(height: 8),
+                for (final u in list)
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.person_outline),
+                      title: Text(u.name + (u.id == me.id ? ' (vi)' : '')),
+                      subtitle: Text(u.email),
+                      // admin ne moze sam sebi da promeni ulogu
+                      trailing: u.id == me.id
+                          ? Text(u.role.label)
+                          : DropdownButton<UserRole>(
+                              value: u.role,
+                              items: [
+                                for (final r in UserRole.values)
+                                  DropdownMenuItem(value: r, child: Text(r.label)),
+                              ],
+                              onChanged: (r) => _changeRole(u, r!),
+                            ),
                     ),
                   ),
               ],
