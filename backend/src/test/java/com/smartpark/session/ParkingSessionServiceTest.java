@@ -6,6 +6,7 @@ import com.smartpark.lot.ParkingLot;
 import com.smartpark.lot.ParkingSpot;
 import com.smartpark.payment.Payment;
 import com.smartpark.payment.PaymentRepository;
+import com.smartpark.penalty.PenaltyService;
 import com.smartpark.pricing.PriceCalculator;
 import com.smartpark.pricing.PriceList;
 import com.smartpark.pricing.PriceListService;
@@ -13,6 +14,7 @@ import com.smartpark.reservation.Reservation;
 import com.smartpark.reservation.ReservationService;
 import com.smartpark.reservation.ReservationStatus;
 import com.smartpark.session.dto.SessionResponse;
+import com.smartpark.subscription.SubscriptionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -43,6 +45,8 @@ class ParkingSessionServiceTest {
     @Mock ReservationService reservationService;
     @Mock PriceListService priceListService;
     @Mock PaymentRepository paymentRepository;
+    @Mock SubscriptionService subscriptionService;
+    @Mock PenaltyService penaltyService;
 
     ParkingSessionService service;
     Reservation reservation;
@@ -50,7 +54,8 @@ class ParkingSessionServiceTest {
     @BeforeEach
     void setUp() {
         service = new ParkingSessionService(sessionRepository, reservationService, priceListService,
-                new PriceCalculator(), paymentRepository, Clock.fixed(NOW, ZoneOffset.UTC));
+                new PriceCalculator(), paymentRepository, subscriptionService, penaltyService,
+                Clock.fixed(NOW, ZoneOffset.UTC));
 
         ParkingLot lot = new ParkingLot();
         lot.setId(1L);
@@ -166,6 +171,32 @@ class ParkingSessionServiceTest {
         assertThat(res.status()).isEqualTo(SessionStatus.ZAVRSENA);
         verify(paymentRepository).save(any(Payment.class));
         verify(reservationService).changeStatusAfterExit(100L, ReservationStatus.ZAVRSENA);
+    }
+
+    @Test
+    void vazecaPretplataPokrivaCenu() {
+        ParkingSession s = activeSession(Duration.ofMinutes(90));
+        when(sessionRepository.findById(50L)).thenReturn(Optional.of(s));
+        when(subscriptionService.findCoveringSubscriptionId(DRIVER, 1L, s.getStartedAt()))
+                .thenReturn(Optional.of(33L));
+
+        SessionResponse res = service.end(DRIVER, 50L);
+
+        assertThat(res.amount()).isEqualByComparingTo("0");
+        assertThat(res.coveredBySubscriptionId()).isEqualTo(33L);
+        assertThat(res.status()).isEqualTo(SessionStatus.ZAVRSENA);
+        verifyNoInteractions(priceListService);
+    }
+
+    @Test
+    void zavrsetakProveravaPrekoracenje() {
+        ParkingSession s = activeSession(Duration.ofMinutes(90));
+        when(sessionRepository.findById(50L)).thenReturn(Optional.of(s));
+        priceList("120.00", "50.00");
+
+        service.end(DRIVER, 50L);
+
+        verify(penaltyService).issueOverstayIfNeeded(reservation, NOW);
     }
 
     @Test

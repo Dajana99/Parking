@@ -2,6 +2,7 @@ package com.smartpark.reservation;
 
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -39,6 +40,13 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long>,
                                @Param("endAt") Instant endAt);
 
     List<Reservation> findByUserIdOrderByStartAtDesc(Long userId);
+
+    List<Reservation> findByUserIdAndStatusIn(Long userId, Collection<ReservationStatus> statuses);
+
+    /** FR-04 / spec. 8.2: registarska oznaka se anonimizuje pri brisanju naloga. */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("update Reservation r set r.plateNumber = :replacement where r.userId = :userId")
+    int anonymizePlates(@Param("userId") Long userId, @Param("replacement") String replacement);
 
     /** Potvrdjene rezervacije ciji je pocetak + dozvoljeni rok vec prosao (FR-11). */
     List<Reservation> findByStatusAndStartAtBefore(ReservationStatus status, Instant deadline);
