@@ -45,7 +45,7 @@ class _LoginScreenState extends State<LoginScreen> {
           children: [
             _emailField(_email),
             const SizedBox(height: 16),
-            _PasswordField(_password, 'Lozinka',
+            PasswordField(_password, 'Lozinka',
                 validator: (v) => (v ?? '').isEmpty ? 'Unesi lozinku.' : null),
             const SizedBox(height: 20),
             if (_error != null) _ErrorBox(_error!),
@@ -127,7 +127,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             const SizedBox(height: 16),
             _emailField(_email),
             const SizedBox(height: 16),
-            _PasswordField(_password, 'Lozinka', validator: (v) {
+            PasswordField(_password, 'Lozinka', validator: (v) {
               final p = v ?? '';
               if (p.length < 8 || p.length > 72) {
                 return 'Lozinka mora imati između 8 i 72 karaktera.';
@@ -135,7 +135,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               return null;
             }),
             const SizedBox(height: 16),
-            _PasswordField(_confirm, 'Ponovi lozinku',
+            PasswordField(_confirm, 'Ponovi lozinku',
                 validator: (v) =>
                     v != _password.text ? 'Lozinke se ne poklapaju.' : null),
             const SizedBox(height: 20),
@@ -217,17 +217,17 @@ class _AuthLayout extends StatelessWidget {
 }
 
 // polje za lozinku
-class _PasswordField extends StatefulWidget {
-  const _PasswordField(this.controller, this.label, {this.validator});
+class PasswordField extends StatefulWidget {
+  const PasswordField(this.controller, this.label, {this.validator});
   final TextEditingController controller;
   final String label;
   final String? Function(String?)? validator;
 
   @override
-  State<_PasswordField> createState() => _PasswordFieldState();
+  State<PasswordField> createState() => PasswordFieldState();
 }
 
-class _PasswordFieldState extends State<_PasswordField> {
+class PasswordFieldState extends State<PasswordField> {
   bool _hidden = true;
 
   @override

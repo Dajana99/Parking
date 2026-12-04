@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../auth.dart';
+import 'account_screens.dart';
 import 'lots_screen.dart';
 import 'reservation_screens.dart';
 import 'staff_screens.dart';
@@ -81,6 +82,8 @@ class HomeScreen extends StatelessWidget {
         (UserRole.vozac, 'Lokacije i mesta') => const LotsScreen(),
         (UserRole.vozac, 'Moje rezervacije') => const MyReservationsScreen(),
         (UserRole.vozac, 'Istorija i kazne') => const HistoryScreen(),
+        (UserRole.vozac, 'Pretplate') => const SubscriptionsScreen(),
+        (UserRole.vozac, 'Profil') => const ProfileScreen(),
         (UserRole.operater, 'Upozorenja') => const FailedPaymentsScreen(),
         (UserRole.operater, 'Zauzetost') => const LotsScreen(),
         (UserRole.operater, 'Status mesta') => const StaffLotsScreen(admin: false),

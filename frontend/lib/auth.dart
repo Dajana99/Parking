@@ -99,6 +99,30 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  // PUT /api/me - novo ime i nova lozinka
+  Future<void> updateProfile(String name, {String? currentPassword, String? newPassword}) async {
+    final json = await _api.put('/me', {
+      'name': name.trim(),
+      if (newPassword != null && newPassword.isNotEmpty) ...{
+        'currentPassword': currentPassword,
+        'newPassword': newPassword,
+      },
+    });
+    final u = User.fromJson(json);
+    await _storage.write(key: 'user', value: jsonEncode(u.toJson()));
+    user = u;
+    notifyListeners();
+  }
+
+  // DELETE /api/me - brisanje sopstvenog naloga (trazi lozinku za brisanje)
+  Future<void> deleteAccount(String password) => _api.delete('/me', {'password': password});
+
+  // odjava (nalog vise ne postoji)
+  Future<void> forgetUser() async {
+    await _clear();
+    notifyListeners();
+  }
+
   Future<void> _save(dynamic json) async {
     final u = User.fromJson(json['user']);
     await _api.saveToken(json['token'] as String);
