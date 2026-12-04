@@ -370,9 +370,12 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
       final ended = await _api.endParking(session.id);
       if (!mounted) return;
       if (ended.awaitingPayment) {
-        await payDialog(context, ended);
+        await payParking(context, ended);
       } else {
-        messenger.showSnackBar(const SnackBar(content: Text('Parkiranje je završeno, nema naplate.')));
+        messenger.showSnackBar(SnackBar(
+            content: Text(ended.coveredBySubscription
+                ? 'Parkiranje je završeno i pokriveno pretplatom.'
+                : 'Parkiranje je završeno, nema naplate.')));
       }
     } on ApiException catch (e) {
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
@@ -381,7 +384,7 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
   }
 
   Future<void> _pay(Session session) async {
-    await payDialog(context, session);
+    await payParking(context, session);
     _refresh();
   }
 
@@ -491,7 +494,10 @@ class _ReservationCard extends StatelessWidget {
               Text('Parkirano od ${formatTime(s.startedAt)}'
                   '${s.endedAt != null ? ' do ${formatTime(s.endedAt!)}' : ''}'
                   '${s.startedByDevice ? ' (senzor)' : ''}'),
-              if (s.amount != null)
+              if (s.coveredBySubscription)
+                const Text('Pokriveno pretplatom – bez naplate',
+                    style: TextStyle(fontWeight: FontWeight.bold))
+              else if (s.amount != null)
                 Text('${s.status == SessionStatus.zavrsena ? 'Plaćeno' : 'Za plaćanje'}: '
                     '${formatDin(s.amount!)}',
                     style: const TextStyle(fontWeight: FontWeight.bold)),
@@ -534,27 +540,30 @@ class _ReservationCard extends StatelessWidget {
 
 // PLACANJE
 
-// prozor za simulirano placanje
-// takodje i simulacija odbijene kartice
-Future<void> payDialog(BuildContext context, Session session) async {
-  final api = ParkingApi(context.read<ApiClient>());
+// prozor za simulirano placanje - isti za parkiranje, kaznu i pretplatu
+Future<bool> payDialog(
+  BuildContext context, {
+  required String title,
+  required String subtitle,
+  required double amount,
+  required Future<(bool, String)> Function(bool decline) pay,
+}) async {
   final messenger = ScaffoldMessenger.of(context);
   var decline = false;
   var paying = false;
 
-  final payment = await showDialog<Payment>(
+  final result = await showDialog<(bool, String)>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, setState) => AlertDialog(
-        title: const Text('Plaćanje'),
+        title: Text(title),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${session.lotName} – mesto ${session.spotNumber}'),
+            Text(subtitle),
             const SizedBox(height: 8),
-            Text('Iznos: ${formatDin(session.amount ?? 0)}',
-                style: Theme.of(ctx).textTheme.titleLarge),
+            Text('Iznos: ${formatDin(amount)}', style: Theme.of(ctx).textTheme.titleLarge),
             const SizedBox(height: 8),
             const Text('Plaćanje je simulirano, podaci o kartici se ne unose.'),
             CheckboxListTile(
@@ -574,8 +583,8 @@ Future<void> payDialog(BuildContext context, Session session) async {
                 : () async {
                     setState(() => paying = true);
                     try {
-                      final p = await api.pay(session.id, decline: decline);
-                      if (ctx.mounted) Navigator.pop(ctx, p);
+                      final r = await pay(decline);
+                      if (ctx.mounted) Navigator.pop(ctx, r);
                     } on ApiException catch (e) {
                       messenger.showSnackBar(SnackBar(content: Text(e.message)));
                       if (ctx.mounted) Navigator.pop(ctx);
@@ -591,16 +600,44 @@ Future<void> payDialog(BuildContext context, Session session) async {
     ),
   );
 
-  if (payment == null) return;
+  if (result == null) return false;
+  final (success, message) = result;
   messenger.showSnackBar(SnackBar(
-    backgroundColor: payment.success ? Colors.green : Colors.red,
-    content: Text(payment.success
-        ? 'Plaćeno ${formatDin(payment.amount)}. Hvala!'
-        : 'Plaćanje nije uspelo: ${payment.failureReason ?? 'odbijeno'}. Možete pokušati ponovo.'),
+    backgroundColor: success ? Colors.green : Colors.red,
+    content: Text(message),
   ));
+  return success;
 }
 
-// ISTORIJA PARKIRANJA I PLACANJA
+// poruka posle placanja parkiranja ili kazne
+(bool, String) _paymentResult(Payment p) => (
+      p.success,
+      p.success
+          ? 'Plaćeno ${formatDin(p.amount)}. Hvala!'
+          : 'Plaćanje nije uspelo: ${p.failureReason ?? 'odbijeno'}. Možete pokušati ponovo.',
+    );
+
+// placanje parkiranja
+Future<bool> payParking(BuildContext context, Session s) {
+  final api = ParkingApi(context.read<ApiClient>());
+  return payDialog(context,
+      title: 'Plaćanje parkiranja',
+      subtitle: '${s.lotName} – mesto ${s.spotNumber}',
+      amount: s.amount ?? 0,
+      pay: (decline) async => _paymentResult(await api.pay(s.id, decline: decline)));
+}
+
+// placanje kazne
+Future<bool> payPenalty(BuildContext context, Penalty p) {
+  final api = ParkingApi(context.read<ApiClient>());
+  return payDialog(context,
+      title: 'Plaćanje kazne',
+      subtitle: '${p.typeLabel}\n${p.lotName} – mesto ${p.spotNumber}',
+      amount: p.amount,
+      pay: (decline) async => _paymentResult(await api.payPenalty(p.id, decline: decline)));
+}
+
+// ISTORIJA PARKIRANJA, KAZNI, PLACANJA I PRETPLATA
 
 class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key});
@@ -610,22 +647,17 @@ class HistoryScreen extends StatefulWidget {
 }
 
 class _HistoryScreenState extends State<HistoryScreen> {
-  late Future<(List<Session>, List<Payment>)> _data;
+  late Future<History> _data;
 
   @override
   void initState() {
     super.initState();
-    _data = _load();
-  }
-
-  Future<(List<Session>, List<Payment>)> _load() async {
-    final api = ParkingApi(context.read<ApiClient>());
-    return (await api.mySessions(), await api.myPayments());
+    _data = ParkingApi(context.read<ApiClient>()).history();
   }
 
   Future<void> _refresh() async {
     setState(() {
-      _data = _load();
+      _data = ParkingApi(context.read<ApiClient>()).history();
     });
     await _data;
   }
@@ -642,30 +674,58 @@ class _HistoryScreenState extends State<HistoryScreen> {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
-          final (sessions, payments) = snapshot.data!;
+          final h = snapshot.data!;
           // ukupno uspesno placeno
-          final total = payments.where((p) => p.success).fold(0.0, (sum, p) => sum + p.amount);
+          final total = h.payments.where((p) => p.success).fold(0.0, (sum, p) => sum + p.amount);
+          final unpaid = h.penalties.where((p) => p.status == PenaltyStatus.neplacena).length;
 
           return RefreshIndicator(
             onRefresh: _refresh,
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                Text('Parkiranja (${sessions.length})', style: title),
-                if (sessions.isEmpty) const Text('Još niste parkirali.'),
-                for (final s in sessions)
+                // KAZNE - prve, jer neplacenu kaznu treba platiti
+                Text('Kazne${unpaid > 0 ? ' · neplaćenih: $unpaid' : ''}', style: title),
+                if (h.penalties.isEmpty) const Text('Nemate kazni.'),
+                for (final p in h.penalties)
+                  Card(
+                    child: ListTile(
+                      leading: Icon(Icons.gavel,
+                          color: p.status == PenaltyStatus.neplacena ? Colors.red : Colors.grey),
+                      title: Text(p.typeLabel),
+                      subtitle: Text('${p.lotName} – mesto ${p.spotNumber} · '
+                          '${formatDate(p.createdAt)}\n'
+                          '${p.status.label}'
+                          '${p.reason != null ? ' – ${p.reason}' : ''}'),
+                      isThreeLine: true,
+                      trailing: p.status == PenaltyStatus.neplacena
+                          ? FilledButton(
+                              onPressed: () async {
+                                await payPenalty(context, p);
+                                _refresh();
+                              },
+                              child: Text('Plati ${formatDin(p.amount)}'))
+                          : Text(formatDin(p.amount),
+                              style: const TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                  ),
+                const Divider(height: 32),
+                Text('Parkiranja (${h.sessions.length})', style: title),
+                if (h.sessions.isEmpty) const Text('Još niste parkirali.'),
+                for (final s in h.sessions)
                   Card(
                     child: ListTile(
                       title: Text('${s.lotName} – mesto ${s.spotNumber}'),
                       subtitle: Text('${formatDate(s.startedAt)} ${formatTime(s.startedAt)}'
                           '${s.endedAt != null ? ' – ${formatTime(s.endedAt!)}' : ' – u toku'}'
                           ' · ${s.plateNumber}\n'
-                          '${s.awaitingPayment ? 'Čeka plaćanje' : s.status.label}'),
+                          '${s.awaitingPayment ? 'Čeka plaćanje' : s.status.label}'
+                          '${s.coveredBySubscription ? ' · pokriveno pretplatom' : ''}'),
                       isThreeLine: true,
                       trailing: s.awaitingPayment
                           ? FilledButton(
                               onPressed: () async {
-                                await payDialog(context, s);
+                                await payParking(context, s);
                                 _refresh();
                               },
                               child: Text('Plati ${formatDin(s.amount ?? 0)}'))
@@ -675,19 +735,26 @@ class _HistoryScreenState extends State<HistoryScreen> {
                   ),
                 const Divider(height: 32),
                 Text('Plaćanja · ukupno plaćeno ${formatDin(total)}', style: title),
-                if (payments.isEmpty) const Text('Nema plaćanja.'),
-                for (final p in payments)
+                if (h.payments.isEmpty) const Text('Nema plaćanja.'),
+                for (final p in h.payments)
                   ListTile(
                     leading: Icon(p.success ? Icons.check_circle : Icons.cancel,
                         color: p.success ? Colors.green : Colors.red),
-                    title: Text(formatDin(p.amount)),
+                    title: Text('${p.purpose} · ${formatDin(p.amount)}'),
                     subtitle: Text('${formatDate(p.createdAt)} ${formatTime(p.createdAt)}'
                         '${p.success ? '' : ' · ${p.failureReason ?? 'odbijeno'}'}'),
                   ),
                 const Divider(height: 32),
-                Text('Kazne', style: title),
-                const Text('',
-                    style: TextStyle(color: Colors.grey)),
+                Text('Pretplate', style: title),
+                if (h.subscriptions.isEmpty) const Text('Nemate pretplata.'),
+                for (final s in h.subscriptions)
+                  ListTile(
+                    leading: const Icon(Icons.card_membership),
+                    title: Text('${s.planName} · ${s.lotName}'),
+                    subtitle: Text('${formatDate(s.startDate)} – ${formatDate(s.endDate)} · '
+                        '${s.status.label}'),
+                    trailing: Text(formatDin(s.price)),
+                  ),
               ],
             ),
           );

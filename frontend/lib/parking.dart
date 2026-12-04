@@ -1,4 +1,5 @@
 import 'api.dart';
+import 'auth.dart';
 
 // MODELI
 
@@ -79,7 +80,7 @@ class PriceList {
         validFrom = DateTime.parse(json['validFrom'] as String).toLocal();
 }
 
-// stanja rezervacije - iste vrednosti kao ReservationStatus na backendu
+// stanja rezervacije
 enum ReservationStatus {
   kreirana('KREIRANA', 'Kreirana'),
   potvrdjena('POTVRDJENA', 'Potvrđena'),
@@ -154,6 +155,7 @@ class Session {
   final bool startedByDevice; // parkiranje je zapoceo senzor
   final bool awaitingPayment; // vozilo je izaslo sa parkinga, a placanje jos nije uspelo
   final String? resolutionNote; // napomena operatera
+  final bool coveredBySubscription; // pokriveno pretplatom
 
   Session.fromJson(Map<String, dynamic> json)
       : id = (json['id'] as num).toInt(),
@@ -169,13 +171,16 @@ class Session {
         status = SessionStatus.fromApi(json['status'] as String),
         startedByDevice = json['startedBy'] == 'UREDJAJ',
         awaitingPayment = json['awaitingPayment'] as bool,
-        resolutionNote = json['resolutionNote'] as String?;
+        resolutionNote = json['resolutionNote'] as String?,
+        coveredBySubscription = json['coveredBySubscriptionId'] != null;
 }
 
 // jedan pokusaj placanja (uspesan ili odbijen)
 class Payment {
   final int id;
   final int? sessionId;
+  final int? penaltyId;
+  final int? subscriptionId;
   final double amount;
   final bool success;
   final String? failureReason;
@@ -184,13 +189,127 @@ class Payment {
   Payment.fromJson(Map<String, dynamic> json)
       : id = (json['id'] as num).toInt(),
         sessionId = (json['sessionId'] as num?)?.toInt(),
+        penaltyId = (json['penaltyId'] as num?)?.toInt(),
+        subscriptionId = (json['subscriptionId'] as num?)?.toInt(),
         amount = (json['amount'] as num).toDouble(),
         success = json['status'] == 'USPESNO',
         failureReason = json['failureReason'] as String?,
         createdAt = DateTime.parse(json['createdAt'] as String).toLocal();
+
+  // za sta je placeno
+  String get purpose => penaltyId != null
+      ? 'Kazna'
+      : subscriptionId != null
+          ? 'Pretplata'
+          : 'Parkiranje';
 }
 
+// stanje kazne
+enum PenaltyStatus {
+  neplacena('NEPLACENA', 'Neplaćena'),
+  placena('PLACENA', 'Plaćena'),
+  ponistena('PONISTENA', 'Poništena');
+
+  const PenaltyStatus(this.apiValue, this.label);
+  final String apiValue;
+  final String label;
+
+  static PenaltyStatus fromApi(String value) =>
+      values.firstWhere((s) => s.apiValue == value, orElse: () => neplacena);
+}
+
+// kazna - izdaje je sistem automatski
+class Penalty {
+  final int id;
+  final String lotName;
+  final String spotNumber;
+  final String plateNumber;
+  final bool overstay; // true = prekoracenje vremena, false = neiskoriscena rezervacija
+  final double amount;
+  final PenaltyStatus status;
+  final String? reason; // obrazlozenje operatera kad je ponisti
+  final DateTime createdAt;
+
+  Penalty.fromJson(Map<String, dynamic> json)
+      : id = (json['id'] as num).toInt(),
+        lotName = json['lotName'] as String,
+        spotNumber = json['spotNumber'] as String,
+        plateNumber = json['plateNumber'] as String,
+        overstay = json['type'] == 'PREKORACENJE',
+        amount = (json['amount'] as num).toDouble(),
+        status = PenaltyStatus.fromApi(json['status'] as String),
+        reason = json['reason'] as String?,
+        createdAt = DateTime.parse(json['createdAt'] as String).toLocal();
+
+  String get typeLabel => overstay ? 'Prekoračenje vremena' : 'Neiskorišćena rezervacija';
+}
+
+// tip pretplate koji pravi admin
+class SubscriptionPlan {
+  final int id;
+  final int lotId;
+  final String lotName;
+  final String name;
+  final int durationDays;
+  final double price;
+  final bool active;
+
+  SubscriptionPlan.fromJson(Map<String, dynamic> json)
+      : id = (json['id'] as num).toInt(),
+        lotId = (json['lotId'] as num).toInt(),
+        lotName = json['lotName'] as String,
+        name = json['name'] as String,
+        durationDays = (json['durationDays'] as num).toInt(),
+        price = (json['price'] as num).toDouble(),
+        active = json['active'] as bool;
+}
+
+// stanje pretplate
+enum SubscriptionStatus {
+  aktivna('AKTIVNA', 'Aktivna'),
+  istekla('ISTEKLA', 'Istekla'),
+  otkazana('OTKAZANA', 'Otkazana');
+
+  const SubscriptionStatus(this.apiValue, this.label);
+  final String apiValue;
+  final String label;
+
+  static SubscriptionStatus fromApi(String value) =>
+      values.firstWhere((s) => s.apiValue == value, orElse: () => aktivna);
+}
+
+// pretplata koju je vozac kupio
+class Subscription {
+  final int id;
+  final String planName;
+  final int lotId;
+  final String lotName;
+  final double price;
+  final DateTime startDate;
+  final DateTime endDate;
+  final SubscriptionStatus status;
+
+  Subscription.fromJson(Map<String, dynamic> json)
+      : id = (json['id'] as num).toInt(),
+        planName = json['planName'] as String,
+        lotId = (json['lotId'] as num).toInt(),
+        lotName = json['lotName'] as String,
+        price = (json['price'] as num).toDouble(),
+        startDate = DateTime.parse(json['startDate'] as String).toLocal(),
+        endDate = DateTime.parse(json['endDate'] as String).toLocal(),
+        status = SubscriptionStatus.fromApi(json['status'] as String);
+}
+
+// sve sto vozac vidi u istoriji
+typedef History = ({
+  List<Session> sessions,
+  List<Payment> payments,
+  List<Penalty> penalties,
+  List<Subscription> subscriptions,
+});
+
 //
+
 
 class ParkingApi {
   ParkingApi(this._api);
@@ -278,7 +397,59 @@ class ParkingApi {
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
   }
 
+  // GET /api/me/history - istorija parkiranja, placanja, kazne i pretplate
+  Future<History> history() async {
+    final json = await _api.get('/me/history') as Map<String, dynamic>;
+    List<T> list<T>(String key, T Function(Map<String, dynamic>) fromJson) =>
+        (json[key] as List).map((e) => fromJson(e as Map<String, dynamic>)).toList();
+    return (
+      sessions: list('sessions', Session.fromJson),
+      payments: list('payments', Payment.fromJson),
+      penalties: list('penalties', Penalty.fromJson),
+      subscriptions: list('subscriptions', Subscription.fromJson),
+    );
+  }
+
+  // POST /api/payments sa penaltyId - placanje kazne
+  Future<Payment> payPenalty(int penaltyId, {bool decline = false}) async => Payment.fromJson(
+      await _api.post('/payments', {'penaltyId': penaltyId, 'simulateDecline': decline}));
+
+  // GET /api/subscription-plans - tipovi pretplata (admin moze da trazi i neaktivne)
+  Future<List<SubscriptionPlan>> plans({bool includeInactive = false}) async {
+    final list = await _api.get(includeInactive
+        ? '/subscription-plans?includeInactive=true'
+        : '/subscription-plans') as List;
+    return list.map((e) => SubscriptionPlan.fromJson(e)).toList()
+      ..sort((a, b) => '${a.lotName} ${a.name}'.compareTo('${b.lotName} ${b.name}'));
+  }
+
+  // POST /api/subscriptions - kupovina uz simulirano placanje (odbijena kartica)
+  Future<Subscription> buySubscription(int planId, {bool decline = false}) async =>
+      Subscription.fromJson(
+          await _api.post('/subscriptions', {'planId': planId, 'simulateDecline': decline}));
+
+  // GET /api/subscriptions/my - moje pretplate
+  Future<List<Subscription>> mySubscriptions() async {
+    final list = await _api.get('/subscriptions/my') as List;
+    return list.map((e) => Subscription.fromJson(e)).toList()
+      ..sort((a, b) => b.startDate.compareTo(a.startDate));
+  }
+
+  // POST /api/subscriptions/{id}/cancel - otkazivanje pretplate
+  Future<void> cancelSubscription(int id) => _api.post('/subscriptions/$id/cancel');
+
   // OPERATER I ADMIN
+
+  // GET /api/penalties?status= - kazne po statusu
+  Future<List<Penalty>> searchPenalties(PenaltyStatus status) async {
+    final list = await _api.get('/penalties?status=${status.apiValue}') as List;
+    return list.map((e) => Penalty.fromJson(e)).toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+  }
+
+  // POST /api/penalties/{id}/void - operater ponistava kaznu uz obrazlozenje
+  Future<void> voidPenalty(int id, String reason) =>
+      _api.post('/penalties/$id/void', {'reason': reason.trim()});
 
   // GET /api/sessions?status= - parkiranja (npr sa neuspesnim placanjem)
   Future<List<Session>> searchSessions(SessionStatus status) async {
@@ -357,6 +528,39 @@ class ParkingApi {
         'noShowFine': noShowFine,
         if (validFrom != null) 'validFrom': validFrom.toUtc().toIso8601String(),
       });
+
+  // POST /api/subscription-plans - nova pretplata
+  // ili PUT /api/subscription-plans/{id} - izmena
+  // active = false -> tip pretplate vise ne postoji
+  Future<void> savePlan(
+      {int? id,
+      required int lotId,
+      required String name,
+      required int durationDays,
+      required double price,
+      bool active = true}) {
+    final body = {
+      'lotId': lotId,
+      'name': name.trim(),
+      'durationDays': durationDays,
+      'price': price,
+      'active': active,
+    };
+    return id == null
+        ? _api.post('/subscription-plans', body)
+        : _api.put('/subscription-plans/$id', body);
+  }
+
+  // GET /api/users - svi nalozi
+  Future<List<User>> users() async {
+    final list = await _api.get('/users') as List;
+    return list.map((e) => User.fromJson(e)).toList()
+      ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+  }
+
+  // PUT /api/users/{id}/role - promena uloge (admin ne moze sam sebi)
+  Future<void> changeRole(int userId, UserRole role) =>
+      _api.put('/users/$userId/role', {'role': role.name.toUpperCase()});
 
   // Backend ocekuje vreme sa vremenskom zonom
   static String _iso(DateTime t) =>
