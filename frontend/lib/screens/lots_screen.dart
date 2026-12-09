@@ -38,22 +38,32 @@ class MapScreen extends StatefulWidget {
 
 class _MapScreenState extends State<MapScreen> {
   final _map = MapController();
-  late Future<List<Lot>> _lots;
+  List<Lot>? _all; // svi parkinzi
+  Object? _error;
   Lot? _selected;
   String _query = '';
 
   @override
   void initState() {
     super.initState();
-    _lots = _load();
+    _fetch();
   }
 
-  Future<List<Lot>> _load() => ParkingApi(context.read<ApiClient>()).lots();
-
-  void _reload() => setState(() {
-        _selected = null;
-        _lots = _load();
+  // ucitava parkinge
+  Future<void> _fetch() async {
+    try {
+      final lots = await ParkingApi(context.read<ApiClient>()).lots();
+      if (!mounted) return;
+      setState(() {
+        _all = lots;
+        _error = null;
+        final id = _selected?.id;
+        _selected = id == null ? null : lots.where((l) => l.id == id).firstOrNull;
       });
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    }
+  }
 
   void _select(Lot lot) {
     setState(() => _selected = lot);
@@ -68,16 +78,20 @@ class _MapScreenState extends State<MapScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: FutureBuilder(
-        future: _lots,
-        builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+      body: Builder(
+        builder: (context) {
+          if (_all == null && _error == null) {
             return const Center(child: CircularProgressIndicator());
           }
-          if (snapshot.hasError) {
-            return SafeArea(child: ErrorView(snapshot.error!, onRetry: _reload));
+          if (_all == null) {
+            return SafeArea(
+              child: ErrorView(_error!, onRetry: () {
+                setState(() => _error = null);
+                _fetch();
+              }),
+            );
           }
-          final lots = snapshot.data!.where(_matches).toList();
+          final lots = _all!.where(_matches).toList();
 
           return Stack(
             children: [
@@ -186,7 +200,7 @@ class _MapScreenState extends State<MapScreen> {
                   bottom: 12,
                   child: _LotSheet(
                     lot: _selected!,
-                    onReserved: _reload,
+                    onChanged: _fetch,
                   ),
                 ),
             ],
@@ -254,9 +268,9 @@ class _LotPin extends StatelessWidget {
 
 // kartica odozdo - naziv, cena, popunjenost, dugme za rezervaciju
 class _LotSheet extends StatefulWidget {
-  const _LotSheet({required this.lot, required this.onReserved});
+  const _LotSheet({required this.lot, required this.onChanged});
   final Lot lot;
-  final VoidCallback onReserved;
+  final VoidCallback onChanged; // poziva se posle povratka sa detalja ili rezervacije
 
   @override
   State<_LotSheet> createState() => _LotSheetState();
@@ -369,8 +383,11 @@ class _LotSheetState extends State<_LotSheet> {
                 Row(
                   children: [
                     OutlinedButton(
-                      onPressed: () => Navigator.push(
-                          context, MaterialPageRoute(builder: (_) => LotDetailScreen(lot: lot))),
+                      onPressed: () async {
+                        await Navigator.push(
+                            context, MaterialPageRoute(builder: (_) => LotDetailScreen(lot: lot)));
+                        widget.onChanged();
+                      },
                       child: const Text('Detalji'),
                     ),
                     const SizedBox(width: 10),
@@ -380,9 +397,9 @@ class _LotSheetState extends State<_LotSheet> {
                         onPressed: loading || price == null || lot.freeSpots == 0
                             ? null
                             : () async {
-                                final done = await Navigator.push<bool>(context,
+                                await Navigator.push(context,
                                     MaterialPageRoute(builder: (_) => NewReservationScreen(lot: lot)));
-                                if (done == true) widget.onReserved();
+                                widget.onChanged(); // uvek osvezi (rezervacija, otkazivanje...)
                               },
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,

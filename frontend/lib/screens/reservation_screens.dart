@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:provider/provider.dart';
 
 import '../api.dart';
@@ -6,7 +7,7 @@ import '../parking.dart';
 import '../theme.dart';
 import 'lots_screen.dart';
 
-// NOVA REZERVACIJA
+// NOVA REZERVACIJA - izbor termina i mesta
 
 class NewReservationScreen extends StatefulWidget {
   const NewReservationScreen({super.key, required this.lot});
@@ -23,12 +24,15 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
   final _plate = TextEditingController();
 
   late DateTime _start = _now();
+  // pocetak se uzima u trenutku klika na Rezervisi
+  bool _asap = true;
   int _minutes = 60;
   DateTime get _end => _start.add(Duration(minutes: _minutes));
 
   List<Spot>? _spots; // mesta sa availableInInterval za izabrani termin
   bool _loadingSpots = true;
   int? _selectedSpotId;
+  PriceList? _price; // za procenu cene
   bool _saving = false;
   String? _error;
 
@@ -36,6 +40,15 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
   void initState() {
     super.initState();
     _fetchSpots();
+    ParkingApi(context.read<ApiClient>()).priceList(widget.lot.id).then((p) {
+      if (mounted) setState(() => _price = p);
+    }).catchError((_) => null); // bez cenovnika nema procene, ostalo radi
+  }
+
+  @override
+  void dispose() {
+    _plate.dispose();
+    super.dispose();
   }
 
   // podrazumevani pocetak
@@ -46,11 +59,12 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
 
   // dugme "Odmah" - pocetak je trenutno vreme
   void _startNow() {
+    _asap = true;
     _start = _now();
     _loadSpots();
   }
 
-  // poziva se kada se promeni tremin
+  // poziva se kada se promeni termin
   void _loadSpots() {
     setState(() {
       _loadingSpots = true;
@@ -60,7 +74,7 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
     _fetchSpots();
   }
 
-  // proveravamo koja su mesta slobonda
+  // proveravamo koja su mesta slobodna u terminu
   Future<void> _fetchSpots() async {
     List<Spot>? spots;
     String? error;
@@ -87,6 +101,7 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
       lastDate: now.add(const Duration(days: 30)), // najvise 30 dana unapred
     );
     if (date == null) return;
+    _asap = false;
     _start = DateTime(date.year, date.month, date.day, _start.hour, _start.minute);
     _loadSpots();
   }
@@ -97,12 +112,25 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
       initialTime: TimeOfDay.fromDateTime(_start),
     );
     if (time == null) return;
+    _asap = false;
     _start = DateTime(_start.year, _start.month, _start.day, time.hour, time.minute);
     _loadSpots();
   }
 
+  // procena: cena po satu * trajanje, ali ne manje od minimalne naplate
+  double? get _estimate {
+    final p = _price;
+    if (p == null) return null;
+    final byTime = p.pricePerHour * _minutes / 60;
+    return byTime < p.minCharge ? p.minCharge : byTime;
+  }
+
+  Spot? get _selectedSpot =>
+      _spots?.where((s) => s.id == _selectedSpotId).firstOrNull;
+
   Future<void> _submit() async {
     if (_saving || !_formKey.currentState!.validate()) return;
+    if (_asap) _start = _now(); // "Odmah" = sada, u trenutku rezervacije
     if (_start.isBefore(DateTime.now().subtract(const Duration(minutes: 1)))) {
       setState(() => _error =
           'Početak rezervacije je u prošlosti. Kliknite „Odmah” ili izaberite novo vreme.');
@@ -113,16 +141,23 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
       _error = null;
     });
     try {
-      await ParkingApi(context.read<ApiClient>()).createReservation(
+      final reservation = await ParkingApi(context.read<ApiClient>()).createReservation(
         spotId: _selectedSpotId!,
         plateNumber: _plate.text,
         startAt: _start,
         endAt: _end,
       );
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Rezervacija je potvrđena.')));
-      Navigator.pop(context, true);
+      // prvo ekran potvrde
+      // mapa ucitava stanje POSLE eventualnog otkazivanja
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ReservationConfirmedScreen(
+              reservation: reservation, lot: widget.lot, estimate: _estimate),
+        ),
+      );
+      if (mounted) Navigator.pop(context, true);
       return;
     } on ApiException catch (e) {
       setState(() => _error = e.message);
@@ -136,61 +171,95 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
   @override
   Widget build(BuildContext context) {
     final freeCount = _spots?.where((s) => s.availableInInterval == true).length ?? 0;
+    final selected = _selectedSpot;
+    final estimate = _estimate;
 
     return Scaffold(
-      appBar: AppBar(title: Text('Rezervacija – ${widget.lot.name}')),
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Izbor mesta'),
+            Text(
+              _price == null
+                  ? widget.lot.name
+                  : '${widget.lot.name} · ${formatDin(_price!.pricePerHour)}/h',
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400, color: AppColors.textMuted),
+            ),
+          ],
+        ),
+      ),
       body: Form(
         key: _formKey,
         child: ListView(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
           children: [
             // TERMIN
             Card(
-              child: Column(
-                children: [
-                  ListTile(
-                    leading: const Icon(Icons.calendar_today),
-                    title: const Text('Datum'),
-                    trailing: Text(formatDate(_start)),
-                    onTap: _pickDate,
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.schedule),
-                    title: const Text('Početak'),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        TextButton(onPressed: _startNow, child: const Text('Odmah')),
-                        Text(formatTime(_start)),
+                        Expanded(child: _PickBox('Datum', formatDate(_start), Icons.calendar_today, _pickDate)),
+                        const SizedBox(width: 10),
+                        Expanded(
+                            child: _PickBox(
+                                'Početak', _asap ? 'Odmah' : formatTime(_start), Icons.schedule, _pickTime)),
                       ],
                     ),
-                    onTap: _pickTime,
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.timelapse),
-                    title: const Text('Trajanje'),
-                    trailing: DropdownButton<int>(
-                      value: _minutes,
-                      underline: const SizedBox(),
-                      items: [
-                        for (final m in _durations)
-                          DropdownMenuItem(value: m, child: Text(_durationLabel(m))),
-                      ],
-                      onChanged: (m) {
-                        _minutes = m!;
-                        _loadSpots();
-                      },
+                    // dugme se vidi samo kad je izabrano konkretno vreme
+                    if (!_asap)
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          onPressed: _startNow,
+                          icon: const Icon(Icons.bolt, size: 18),
+                          label: const Text('Vrati na „Odmah”'),
+                        ),
+                      )
+                    else
+                      const SizedBox(height: 12),
+                    const Text('Trajanje',
+                        style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                    const SizedBox(height: 6),
+                    SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          for (final m in _durations)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                label: Text(_durationLabel(m)),
+                                selected: m == _minutes,
+                                showCheckmark: false,
+                                labelStyle: TextStyle(
+                                  color: m == _minutes ? Colors.white : AppColors.text,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                onSelected: (_) {
+                                  _minutes = m;
+                                  _loadSpots();
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.flag_outlined),
-                    title: const Text('Kraj'),
-                    trailing: Text('${formatDate(_end)} ${formatTime(_end)}'),
-                  ),
-                ],
+                    const SizedBox(height: 10),
+                    Text(
+                        _asap
+                            ? 'Počinje kad kliknete „Rezerviši”, traje ${_durationLabel(_minutes)}.'
+                            : 'Kraj: ${formatDate(_end)} u ${formatTime(_end)}',
+                        style: const TextStyle(fontSize: 13, color: AppColors.textMuted)),
+                  ],
+                ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
 
             // TABLICE
             TextFormField(
@@ -198,7 +267,7 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
               textCapitalization: TextCapitalization.characters,
               decoration: const InputDecoration(
                 labelText: 'Registarska oznaka',
-                hintText: 'npr. NS-123-AB',
+                hintText: 'npr. KG-123-AB',
                 prefixIcon: Icon(Icons.directions_car),
               ),
               validator: (v) {
@@ -210,69 +279,198 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
                 return null;
               },
             ),
-            const SizedBox(height: 24),
+            const SizedBox(height: 20),
 
             // IZBOR MESTA
-            Text('Izaberite mesto', style: Theme.of(context).textTheme.titleMedium),
-            const SizedBox(height: 4),
+            Row(
+              children: [
+                const Text('Izaberite mesto', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                const Spacer(),
+                if (_spots != null && !_loadingSpots)
+                  Text('Slobodno: $freeCount od ${_spots!.length}',
+                      style: const TextStyle(color: AppColors.textMuted, fontSize: 13)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Wrap(
+              spacing: 14,
+              runSpacing: 6,
+              children: [
+                _LegendDot('Slobodno', Colors.white, AppColors.free),
+                _LegendDot('Zauzeto', AppColors.inactiveBg, AppColors.inactiveBg),
+                _LegendDot('Rezervisano', AppColors.reservedBg, AppColors.reservedBg),
+                _LegendDot('Izabrano', AppColors.primary, AppColors.primary),
+              ],
+            ),
+            const SizedBox(height: 10),
             if (_loadingSpots)
               const Padding(
-                padding: EdgeInsets.all(24),
+                padding: EdgeInsets.all(32),
                 child: Center(child: CircularProgressIndicator()),
               )
-            else if (_spots != null) ...[
-              Text('Slobodno u ovom terminu: $freeCount od ${_spots!.length}'),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final s in _spots!)
-                    _SelectableSpot(
-                      spot: s,
-                      selected: s.id == _selectedSpotId,
-                      onTap: () => setState(() => _selectedSpotId = s.id),
+            else if (_spots != null)
+              _spots!.isEmpty
+                  ? const Card(
+                      child: Padding(
+                        padding: EdgeInsets.all(16),
+                        child: Text('Na ovoj lokaciji još nema mesta.'),
+                      ),
+                    )
+                  : Card(
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: GridView.count(
+                          crossAxisCount: 4,
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          mainAxisSpacing: 8,
+                          crossAxisSpacing: 8,
+                          childAspectRatio: 0.8,
+                          children: [
+                            for (final s in _spots!)
+                              _SpotCell(
+                                spot: s,
+                                selected: s.id == _selectedSpotId,
+                                onTap: () => setState(() => _selectedSpotId = s.id),
+                              ),
+                          ],
+                        ),
+                      ),
                     ),
-                ],
-              ),
-            ],
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
 
             if (_error != null)
               Container(
-                margin: const EdgeInsets.only(bottom: 16),
+                margin: const EdgeInsets.only(bottom: 12),
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: Theme.of(context).colorScheme.errorContainer,
-                  borderRadius: BorderRadius.circular(8),
+                  color: AppColors.occupiedBg,
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                child: Text(_error!),
+                child: Text(_error!, style: const TextStyle(color: AppColors.occupiedText)),
               ),
 
-            FilledButton(
-              onPressed: _selectedSpotId == null || _saving ? null : _submit,
-              style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(50)),
-              child: _saving
-                  ? const SizedBox(
-                      width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Potvrdi rezervaciju'),
-            ),
-            const SizedBox(height: 12),
             const Text(
               'Ako ne stignete u roku od 15 minuta od početka, rezervacija ističe '
               'i naplaćuje se kazna za neiskorišćenu rezervaciju.',
-              style: TextStyle(fontSize: 12),
+              style: TextStyle(fontSize: 12, color: AppColors.textMuted),
             ),
           ],
+        ),
+      ),
+
+      // donja traka: izabrano mesto, procena i dugme
+      bottomNavigationBar: Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          boxShadow: [BoxShadow(color: Color(0x1A0F172A), blurRadius: 24, offset: Offset(0, -4))],
+        ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+            child: Row(
+              children: [
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      selected == null
+                          ? 'Mesto nije izabrano'
+                          : 'Mesto ${selected.spotNumber} · ${_durationLabel(_minutes)}',
+                      style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                    ),
+                    Text(
+                      estimate == null ? '—' : formatDin(estimate),
+                      style: const TextStyle(
+                          fontSize: 22, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: FilledButton(
+                    onPressed: selected == null || _saving ? null : _submit,
+                    child: _saving
+                        ? const SizedBox(
+                            width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                        : Text(selected == null ? 'Izaberite mesto' : 'Rezerviši ${selected.spotNumber}'),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 }
 
-// boja mesta
-class _SelectableSpot extends StatelessWidget {
-  const _SelectableSpot({required this.spot, required this.selected, required this.onTap});
+// polje za izbor datuma / vremena
+class _PickBox extends StatelessWidget {
+  const _PickBox(this.label, this.value, this.icon, this.onTap);
+  final String label;
+  final String value;
+  final IconData icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: AppColors.background,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 18, color: AppColors.primary),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                  Text(value, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+class _LegendDot extends StatelessWidget {
+  const _LegendDot(this.label, this.fill, this.border);
+  final String label;
+  final Color fill;
+  final Color border;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 14,
+            height: 14,
+            decoration: BoxDecoration(
+              color: fill,
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: border, width: 2),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(label, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+        ],
+      );
+}
+
+// jedno mesto u mrezi
+class _SpotCell extends StatelessWidget {
+  const _SpotCell({required this.spot, required this.selected, required this.onTap});
   final Spot spot;
   final bool selected;
   final VoidCallback onTap;
@@ -280,24 +478,318 @@ class _SelectableSpot extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final available = spot.availableInInterval == true;
-    return InkWell(
-      onTap: available ? onTap : null,
-      child: Container(
-        width: 64,
-        height: 48,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: available ? Colors.green : Colors.grey.shade400,
-          borderRadius: BorderRadius.circular(8),
-          border: selected ? Border.all(color: Colors.black, width: 3) : null,
+
+    // izgled zavisi od toga da li je mesto slobodno u izabranom terminu
+    final (Color bg, Color fg, Color border, String? text, bool car) = selected
+        ? (AppColors.primary, Colors.white, AppColors.primary, 'Izabrano', false)
+        : available
+            ? (Colors.white, AppColors.freeText, AppColors.free, 'Slobodno', false)
+            : spot.status == SpotStatus.vanUpotrebe
+                ? (const Color(0xFFF8FAFC), AppColors.inactive, const Color(0xFFCBD5E1), 'Van upotrebe', false)
+                : spot.status == SpotStatus.zauzeto
+                    ? (AppColors.inactiveBg, AppColors.textMuted, AppColors.inactiveBg, null, true)
+                    : (AppColors.reservedBg, AppColors.reserved, AppColors.reservedBg, 'Rezervisano', false);
+
+    return Material(
+      color: bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: border, width: 2),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: available ? onTap : null,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(spot.spotNumber, style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: 13)),
+            const SizedBox(height: 4),
+            if (car)
+              const Icon(Icons.directions_car_filled, color: Color(0xFF94A3B8), size: 30)
+            else if (selected)
+              const Icon(Icons.check_circle, color: Colors.white, size: 22),
+            if (text != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(text,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: fg, fontSize: 10, fontWeight: FontWeight.w600)),
+              ),
+          ],
         ),
-        child: selected
-            ? const Icon(Icons.check, color: Colors.white)
-            : Text(spot.spotNumber,
-                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
       ),
     );
   }
+}
+
+// POTVRDA REZERVACIJE - prikazuje se odmah posle uspesne rezervacije
+
+class ReservationConfirmedScreen extends StatefulWidget {
+  const ReservationConfirmedScreen(
+      {super.key, required this.reservation, required this.lot, this.estimate});
+  final Reservation reservation;
+  final Lot lot;
+  final double? estimate;
+
+  @override
+  State<ReservationConfirmedScreen> createState() => _ReservationConfirmedScreenState();
+}
+
+class _ReservationConfirmedScreenState extends State<ReservationConfirmedScreen> {
+  bool _cancelling = false;
+
+  Future<void> _cancel() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Otkazati rezervaciju?'),
+        content: Text('Mesto ${widget.reservation.spotNumber} će ponovo biti slobodno za druge.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Ne')),
+          FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Otkaži')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    setState(() => _cancelling = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ParkingApi(context.read<ApiClient>()).cancelReservation(widget.reservation.id);
+      messenger.showSnackBar(const SnackBar(content: Text('Rezervacija je otkazana.')));
+      if (mounted) Navigator.pop(context);
+    } on ApiException catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+      if (mounted) setState(() => _cancelling = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final r = widget.reservation;
+    final lot = widget.lot;
+    final deadline = r.startAt.add(const Duration(minutes: 15));
+
+    return Scaffold(
+      appBar: AppBar(
+        title: const Row(
+          children: [
+            CircleAvatar(
+              radius: 14,
+              backgroundColor: AppColors.free,
+              child: Icon(Icons.check, color: Colors.white, size: 18),
+            ),
+            SizedBox(width: 10),
+            Text('Rezervacija potvrđena'),
+          ],
+        ),
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+        children: [
+          // karta sa mestom i terminom
+          Card(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(24),
+              side: const BorderSide(color: AppColors.border),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text('Vaše mesto', style: TextStyle(color: AppColors.textMuted, fontSize: 13)),
+                            Text(r.spotNumber,
+                                style: const TextStyle(
+                                    fontSize: 48, height: 1.1, fontWeight: FontWeight.w800, color: AppColors.primary)),
+                            Text(r.lotName, style: const TextStyle(color: AppColors.textMuted, fontSize: 13)),
+                          ],
+                        ),
+                      ),
+                      StatusPill(r.status.label, color: AppColors.primaryDark, background: AppColors.primaryLight),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      Expanded(child: _InfoPair('Datum', formatDate(r.startAt))),
+                      Expanded(child: _InfoPair('Vreme', '${formatTime(r.startAt)} – ${formatTime(r.endAt)}')),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(child: _InfoPair('Registracija', r.plateNumber)),
+                      Expanded(
+                          child: _InfoPair(
+                              'Procena cene', widget.estimate == null ? '—' : formatDin(widget.estimate!))),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+
+          // mala mapa sa lokacijom
+          Card(
+            clipBehavior: Clip.antiAlias,
+            child: Column(
+              children: [
+                SizedBox(
+                  height: 140,
+                  child: FlutterMap(
+                    options: MapOptions(
+                      initialCenter: lotPosition(lot),
+                      initialZoom: 15.5,
+                      interactionOptions: const InteractionOptions(flags: InteractiveFlag.none),
+                    ),
+                    children: [
+                      TileLayer(
+                        urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        userAgentPackageName: 'com.smartpark.smartpark_app',
+                      ),
+                      MarkerLayer(markers: [
+                        Marker(
+                          point: lotPosition(lot),
+                          width: 44,
+                          height: 44,
+                          alignment: Alignment.topCenter,
+                          child: const Icon(Icons.location_on, color: AppColors.primaryDark, size: 44),
+                        ),
+                      ]),
+                    ],
+                  ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.place_outlined),
+                  title: Text(lot.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text(lot.address),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+
+          // sta sledi
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  _StepRow(
+                    icon: Icons.check,
+                    color: Colors.white,
+                    background: AppColors.free,
+                    title: 'Mesto je rezervisano',
+                    text: 'Dođite najkasnije do ${formatTime(deadline)}, inače rezervacija ističe.',
+                  ),
+                  const SizedBox(height: 14),
+                  _StepRow(
+                    icon: Icons.sensors,
+                    color: AppColors.primary,
+                    background: AppColors.primaryLight,
+                    title: 'Parkiranje',
+                    text: 'Kad stignete, parkiranje započinjete u kartici Rezervacije. '
+                        'Kasnije će to raditi senzor na mestu ${r.spotNumber}.',
+                  ),
+                  const SizedBox(height: 14),
+                  const _StepRow(
+                    icon: Icons.credit_card,
+                    color: AppColors.inactive,
+                    background: AppColors.inactiveBg,
+                    title: 'Plaćanje',
+                    text: 'Kad završite parkiranje, aplikacija obračunava iznos za plaćanje.',
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: Row(
+            children: [
+              if (r.status.canCancel) ...[
+                Expanded(
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.occupiedText,
+                      side: const BorderSide(color: Color(0xFFFCA5A5), width: 1.5),
+                      minimumSize: const Size(0, 52),
+                    ),
+                    onPressed: _cancelling ? null : _cancel,
+                    child: const Text('Otkaži'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+              ],
+              Expanded(
+                flex: 2,
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Gotovo'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InfoPair extends StatelessWidget {
+  const _InfoPair(this.label, this.value);
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+          const SizedBox(height: 2),
+          Text(value, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        ],
+      );
+}
+
+class _StepRow extends StatelessWidget {
+  const _StepRow(
+      {required this.icon, required this.color, required this.background, required this.title, required this.text});
+  final IconData icon;
+  final Color color;
+  final Color background;
+  final String title;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(radius: 15, backgroundColor: background, child: Icon(icon, size: 16, color: color)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+                const SizedBox(height: 2),
+                Text(text, style: const TextStyle(fontSize: 13, color: AppColors.textMuted)),
+              ],
+            ),
+          ),
+        ],
+      );
 }
 
 // MOJE REZERVACIJE
