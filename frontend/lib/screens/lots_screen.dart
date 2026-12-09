@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../api.dart';
 import '../auth.dart';
 import '../parking.dart';
+import '../theme.dart';
 import 'reservation_screens.dart';
 
 // LISTA LOKACIJA
@@ -215,10 +216,10 @@ class _PriceCard extends StatelessWidget {
 
 // boja mesta na osnovu statusa
 Color spotColor(SpotStatus s) => switch (s) {
-      SpotStatus.slobodno => Colors.green,
-      SpotStatus.rezervisano => Colors.orange,
-      SpotStatus.zauzeto => Colors.red,
-      SpotStatus.vanUpotrebe => Colors.grey,
+      SpotStatus.slobodno => AppColors.free,
+      SpotStatus.rezervisano => AppColors.reserved,
+      SpotStatus.zauzeto => AppColors.occupied,
+      SpotStatus.vanUpotrebe => AppColors.inactive,
     };
 
 class _SpotTile extends StatelessWidget {

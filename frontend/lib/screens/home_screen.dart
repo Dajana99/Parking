@@ -2,97 +2,166 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../auth.dart';
+import '../theme.dart';
 import 'account_screens.dart';
 import 'lots_screen.dart';
 import 'reservation_screens.dart';
 import 'staff_screens.dart';
 
-// pocetni ekran - prikazuje funkcije u zavisnosti od uloge
-// stavke koje jos nisu napravljene imaju oznaku "uskoro"
-class HomeScreen extends StatelessWidget {
+// jedna stavka donje navigacije
+class _Tab {
+  const _Tab(this.label, this.icon, this.selectedIcon, this.screen);
+  final String label;
+  final IconData icon;
+  final IconData selectedIcon;
+  final Widget screen;
+}
+
+// Pocetni ekran - donja navigacija, stavke zavise od uloge
+class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
-  static const _menu = {
-    UserRole.vozac: [
-      (Icons.local_parking, 'Lokacije i mesta'),
-      (Icons.event_available, 'Moje rezervacije'),
-      (Icons.receipt_long, 'Istorija i kazne'),
-      (Icons.card_membership, 'Pretplate'),
-      (Icons.person_outline, 'Profil'),
-    ],
-    UserRole.operater: [
-      (Icons.monitor_heart_outlined, 'Zauzetost'),
-      (Icons.event_note, 'Rezervacije'),
-      (Icons.build_outlined, 'Status mesta'),
-      (Icons.warning_amber, 'Upozorenja'),
-      (Icons.gavel, 'Kazne'),
-    ],
-    UserRole.administrator: [
-      (Icons.location_city, 'Lokacije, mesta i cenovnici'),
-      (Icons.event_note, 'Rezervacije'),
-      (Icons.card_membership, 'Pretplate'),
-      (Icons.manage_accounts_outlined, 'Nalozi i uloge'),
-      (Icons.bar_chart, 'Izveštaji'),
-    ],
-  };
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _index = 0;
+
+  static List<_Tab> _tabsFor(UserRole role) => switch (role) {
+        UserRole.vozac => const [
+            _Tab('Mapa', Icons.map_outlined, Icons.map, LotsScreen()),
+            _Tab('Rezervacije', Icons.confirmation_number_outlined, Icons.confirmation_number,
+                MyReservationsScreen()),
+            _Tab('Istorija', Icons.history, Icons.history, HistoryScreen()),
+            _Tab('Profil', Icons.person_outline, Icons.person, ProfileHubScreen()),
+          ],
+        UserRole.operater => const [
+            _Tab('Pregled', Icons.dashboard_outlined, Icons.dashboard, LotsScreen()),
+            _Tab('Mesta', Icons.local_parking_outlined, Icons.local_parking,
+                StaffLotsScreen(admin: false)),
+            _Tab('Plaćanja', Icons.credit_card_outlined, Icons.credit_card, FailedPaymentsScreen()),
+            _Tab('Kazne', Icons.warning_amber_outlined, Icons.warning_amber, PenaltiesScreen()),
+            _Tab('Profil', Icons.person_outline, Icons.person, ProfileHubScreen()),
+          ],
+        UserRole.administrator => const [
+            _Tab('Parkinzi', Icons.local_parking_outlined, Icons.local_parking,
+                StaffLotsScreen(admin: true)),
+            _Tab('Pretplate', Icons.card_membership_outlined, Icons.card_membership, PlansScreen()),
+            _Tab('Korisnici', Icons.group_outlined, Icons.group, UsersScreen()),
+            _Tab('Rezervacije', Icons.event_note_outlined, Icons.event_note,
+                ReservationsSearchScreen()),
+            _Tab('Profil', Icons.person_outline, Icons.person, ProfileHubScreen()),
+          ],
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    final role = context.watch<AuthProvider>().user!.role;
+    final tabs = _tabsFor(role);
+    if (_index >= tabs.length) _index = 0;
+
+    return Scaffold(
+      // ekran se ucitava pri svakom prelasku
+      body: KeyedSubtree(key: ValueKey(_index), child: tabs[_index].screen),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _index,
+        onDestinationSelected: (i) => setState(() => _index = i),
+        destinations: [
+          for (final t in tabs)
+            NavigationDestination(icon: Icon(t.icon), selectedIcon: Icon(t.selectedIcon), label: t.label),
+        ],
+      ),
+    );
+  }
+}
+
+// Profil - podaci o korisniku i linkovi ka ostalim stranicama
+class ProfileHubScreen extends StatelessWidget {
+  const ProfileHubScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
     final auth = context.watch<AuthProvider>();
     final user = auth.user!;
+    final initials = user.name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).take(2)
+        .map((p) => p[0].toUpperCase()).join();
+
+    void open(Widget screen) => Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text('SmartPark – ${user.role.label}'),
-        actions: [
-          IconButton(
-            tooltip: 'Odjava',
-            icon: const Icon(Icons.logout),
-            onPressed: auth.logout,
-          ),
-        ],
-      ),
+      appBar: AppBar(title: const Text('Profil')),
       body: ListView(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
         children: [
-          Text('Zdravo, ${user.name}!',
-              style: Theme.of(context).textTheme.headlineSmall),
-          const SizedBox(height: 16),
-          for (final (icon, title) in _menu[user.role]!)
-            Card(
-              child: ListTile(
-                leading: Icon(icon),
-                title: Text(title),
-                trailing: _screenFor(user.role, title) == null
-                    ? const Text('uskoro')
-                    : const Icon(Icons.chevron_right),
-                onTap: _screenFor(user.role, title) == null
-                    ? null
-                    : () => Navigator.push(context,
-                        MaterialPageRoute(builder: (_) => _screenFor(user.role, title)!)),
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 28,
+                    backgroundColor: AppColors.primary,
+                    child: Text(initials.isEmpty ? '?' : initials,
+                        style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w700)),
+                  ),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(user.name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 2),
+                        Text(user.email, style: const TextStyle(color: AppColors.textMuted)),
+                      ],
+                    ),
+                  ),
+                  StatusPill(user.role.label, color: AppColors.primaryDark, background: AppColors.primaryLight),
+                ],
               ),
             ),
+          ),
+          const SizedBox(height: 8),
+          Card(
+            child: Column(
+              children: [
+                _MenuTile(Icons.person_outline, 'Lični podaci i lozinka', () => open(const ProfileScreen())),
+                if (user.role == UserRole.vozac)
+                  _MenuTile(Icons.card_membership_outlined, 'Moje pretplate',
+                      () => open(const SubscriptionsScreen())),
+                if (user.role == UserRole.operater)
+                  _MenuTile(Icons.event_note_outlined, 'Pretraga rezervacija',
+                      () => open(const ReservationsSearchScreen())),
+                _MenuTile(Icons.logout, 'Odjavi se', auth.logout, color: AppColors.textMuted, last: true),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
+}
 
-  // otvaranje drugih stranica
-  static Widget? _screenFor(UserRole role, String title) => switch ((role, title)) {
-        (UserRole.vozac, 'Lokacije i mesta') => const LotsScreen(),
-        (UserRole.vozac, 'Moje rezervacije') => const MyReservationsScreen(),
-        (UserRole.vozac, 'Istorija i kazne') => const HistoryScreen(),
-        (UserRole.vozac, 'Pretplate') => const SubscriptionsScreen(),
-        (UserRole.vozac, 'Profil') => const ProfileScreen(),
-        (UserRole.operater, 'Kazne') => const PenaltiesScreen(),
-        (UserRole.administrator, 'Pretplate') => const PlansScreen(),
-        (UserRole.administrator, 'Nalozi i uloge') => const UsersScreen(),
-        (UserRole.operater, 'Upozorenja') => const FailedPaymentsScreen(),
-        (UserRole.operater, 'Zauzetost') => const LotsScreen(),
-        (UserRole.operater, 'Status mesta') => const StaffLotsScreen(admin: false),
-        (UserRole.administrator, 'Lokacije, mesta i cenovnici') =>
-          const StaffLotsScreen(admin: true),
-        (_, 'Rezervacije') => const ReservationsSearchScreen(),
-        _ => null,
-      };
+class _MenuTile extends StatelessWidget {
+  const _MenuTile(this.icon, this.title, this.onTap, {this.color = AppColors.primary, this.last = false});
+
+  final IconData icon;
+  final String title;
+  final VoidCallback onTap;
+  final Color color;
+  final bool last;
+
+  @override
+  Widget build(BuildContext context) => Column(
+        children: [
+          ListTile(
+            leading: IconTile(icon, color: color,
+                background: color == AppColors.primary ? AppColors.primaryLight : AppColors.inactiveBg, size: 36),
+            title: Text(title, style: const TextStyle(fontWeight: FontWeight.w500)),
+            trailing: const Icon(Icons.chevron_right, color: Color(0xFF94A3B8)),
+            onTap: onTap,
+          ),
+          if (!last) const Divider(indent: 16, endIndent: 16),
+        ],
+      );
 }

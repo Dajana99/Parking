@@ -5,6 +5,7 @@ import 'api.dart';
 import 'auth.dart';
 import 'screens/auth_screens.dart';
 import 'screens/home_screen.dart';
+import 'theme.dart';
 
 void main() => runApp(const SmartParkApp());
 
@@ -23,10 +24,7 @@ class SmartParkApp extends StatelessWidget {
       child: MaterialApp(
         title: 'SmartPark',
         debugShowCheckedModeBanner: false,
-        theme: ThemeData(
-          useMaterial3: true,
-          colorScheme: ColorScheme.fromSeed(seedColor: Colors.indigo),
-        ),
+        theme: AppTheme.light(),
         home: const AuthGate(),
       ),
     );

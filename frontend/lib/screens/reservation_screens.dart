@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../api.dart';
 import '../parking.dart';
+import '../theme.dart';
 import 'lots_screen.dart';
 
 // NOVA REZERVACIJA
@@ -430,11 +431,11 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
 
 // boja statusa rezervacije (koristi se i na ekranu za operatera)
 Color reservationStatusColor(ReservationStatus s) => switch (s) {
-      ReservationStatus.kreirana || ReservationStatus.potvrdjena => Colors.blue,
-      ReservationStatus.aktivna => Colors.green,
-      ReservationStatus.placanjeNeuspesno => Colors.orange,
-      ReservationStatus.otkazana || ReservationStatus.istekla => Colors.red,
-      ReservationStatus.zavrsena => Colors.grey,
+      ReservationStatus.kreirana || ReservationStatus.potvrdjena => AppColors.primary,
+      ReservationStatus.aktivna => AppColors.free,
+      ReservationStatus.placanjeNeuspesno => AppColors.reserved,
+      ReservationStatus.otkazana || ReservationStatus.istekla => AppColors.occupied,
+      ReservationStatus.zavrsena => AppColors.inactive,
     };
 
 class _ReservationCard extends StatelessWidget {
