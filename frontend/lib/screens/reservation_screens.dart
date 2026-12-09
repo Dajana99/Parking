@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:provider/provider.dart';
@@ -793,10 +795,12 @@ class _StepRow extends StatelessWidget {
 }
 
 // MOJE REZERVACIJE
-// i pocetka i kraj parkiranja i placanje
+// aktivno parkiranje, predstojece i prosle rezervacije, pocetak/kraj parkiranja i placanje
 
 // parkiranje moze da pocne najranije 15 min pre pocetka rezervacije
 const _earlyStart = Duration(minutes: 15);
+
+const _months = ['JAN', 'FEB', 'MAR', 'APR', 'MAJ', 'JUN', 'JUL', 'AVG', 'SEP', 'OKT', 'NOV', 'DEC'];
 
 class MyReservationsScreen extends StatefulWidget {
   const MyReservationsScreen({super.key});
@@ -808,6 +812,7 @@ class MyReservationsScreen extends StatefulWidget {
 class _MyReservationsScreenState extends State<MyReservationsScreen> {
   // rezervacije i parkiranja (sesije) - sesija se uparuje sa rezervacijom po reservationId
   late Future<(List<Reservation>, Map<int, Session>)> _data;
+  bool _showPast = false; // kartica "Aktivne" ili "Prošle"
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
 
@@ -852,7 +857,7 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
   Future<void> _start(Reservation r) =>
       _run(() => _api.startParking(r.id), 'Parkiranje je započeto na mestu ${r.spotNumber}.');
 
-  // kraj parkiranja i prozor za placanje
+  // kraj parkiranja i placanje
   Future<void> _end(Session session) async {
     final ok = await confirm(context, 'Kraj parkiranja',
         'Završiti parkiranje na mestu ${session.spotNumber}? Cena se obračunava do ovog trenutka.',
@@ -895,23 +900,63 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
             return ErrorView(snapshot.error!, onRetry: _refresh);
           }
           final (list, sessions) = snapshot.data!;
-          if (list.isEmpty) {
-            return const Center(child: Text('Nemate nijednu rezervaciju.'));
+
+          // parkiranje u toku, ceka placanje, predstojece, prosle
+          final parking = <Reservation>[];
+          final unpaid = <Reservation>[];
+          final upcoming = <Reservation>[];
+          final past = <Reservation>[];
+          for (final r in list) {
+            final s = sessions[r.id];
+            if (s != null && s.awaitingPayment) {
+              unpaid.add(r);
+            } else if (s != null && s.status == SessionStatus.aktivna && s.endedAt == null) {
+              parking.add(r);
+            } else if (r.status.canCancel) {
+              upcoming.add(r);
+            } else {
+              past.add(r);
+            }
           }
+          upcoming.sort((a, b) => a.startAt.compareTo(b.startAt));
+          past.sort((a, b) => b.startAt.compareTo(a.startAt));
+          final activeCount = parking.length + unpaid.length + upcoming.length;
+
           return RefreshIndicator(
             onRefresh: _refresh,
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
               children: [
-                for (final r in list)
-                  _ReservationCard(
-                    r,
-                    session: sessions[r.id],
-                    onCancel: () => _cancel(r),
-                    onStart: () => _start(r),
-                    onEnd: () => _end(sessions[r.id]!),
-                    onPay: () => _pay(sessions[r.id]!),
-                  ),
+                SegmentedButton<bool>(
+                  showSelectedIcon: false,
+                  segments: [
+                    ButtonSegment(value: false, label: Text('Aktivne ($activeCount)')),
+                    ButtonSegment(value: true, label: Text('Prošle (${past.length})')),
+                  ],
+                  selected: {_showPast},
+                  onSelectionChanged: (v) => setState(() => _showPast = v.first),
+                ),
+                const SizedBox(height: 14),
+                if (!_showPast) ...[
+                  for (final r in parking)
+                    _ActiveParkingCard(r, sessions[r.id]!, onEnd: () => _end(sessions[r.id]!)),
+                  for (final r in unpaid)
+                    _UnpaidCard(sessions[r.id]!, onPay: () => _pay(sessions[r.id]!)),
+                  if (upcoming.isNotEmpty) ...[
+                    const Padding(
+                      padding: EdgeInsets.only(top: 6, bottom: 4),
+                      child: Text('Predstojeće', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    ),
+                    for (final r in upcoming)
+                      _UpcomingCard(r, onCancel: () => _cancel(r), onStart: () => _start(r)),
+                  ],
+                  if (activeCount == 0)
+                    const _EmptyBox(Icons.event_available,
+                        'Nemate aktivnih rezervacija.\nIzaberite parking na mapi i rezervišite mesto.'),
+                ] else ...[
+                  for (final r in past) _PastCard(r, session: sessions[r.id]),
+                  if (past.isEmpty) const _EmptyBox(Icons.history, 'Još nemate prošlih rezervacija.'),
+                ],
               ],
             ),
           );
@@ -930,99 +975,338 @@ Color reservationStatusColor(ReservationStatus s) => switch (s) {
       ReservationStatus.zavrsena => AppColors.inactive,
     };
 
-class _ReservationCard extends StatelessWidget {
-  const _ReservationCard(this.r,
-      {required this.session,
-      required this.onCancel,
-      required this.onStart,
-      required this.onEnd,
-      required this.onPay});
+class _EmptyBox extends StatelessWidget {
+  const _EmptyBox(this.icon, this.text);
+  final IconData icon;
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 48),
+        child: Column(
+          children: [
+            Icon(icon, size: 48, color: const Color(0xFF94A3B8)),
+            const SizedBox(height: 12),
+            Text(text, textAlign: TextAlign.center, style: const TextStyle(color: AppColors.textMuted)),
+          ],
+        ),
+      );
+}
+
+// parkiranje u toku, tece vreme
+class _ActiveParkingCard extends StatefulWidget {
+  const _ActiveParkingCard(this.r, this.session, {required this.onEnd});
   final Reservation r;
-  final Session? session; // null dok parkiranje nije zapoceto
-  final VoidCallback onCancel, onStart, onEnd, onPay;
+  final Session session;
+  final VoidCallback onEnd;
+
+  @override
+  State<_ActiveParkingCard> createState() => _ActiveParkingCardState();
+}
+
+class _ActiveParkingCardState extends State<_ActiveParkingCard> {
+  Timer? _timer;
+  PriceList? _price;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    ParkingApi(context.read<ApiClient>()).priceList(widget.r.lotId).then((p) {
+      if (mounted) setState(() => _price = p);
+    }).catchError((_) => null);
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final sameDay = formatDate(r.startAt) == formatDate(r.endAt);
-    final end = sameDay ? formatTime(r.endAt) : '${formatDate(r.endAt)} ${formatTime(r.endAt)}';
-    final s = session;
-    // ako je vozilo izaslo, a nije placeno, status rezervacije je i dalje "u toku"
-    final waiting = s != null && s.awaitingPayment;
-    final label = s != null && s.awaitingPayment && s.status == SessionStatus.aktivna
-        ? 'Čeka plaćanje'
-        : r.status.label;
-    final color = waiting ? Colors.orange : reservationStatusColor(r.status);
+    final s = widget.session;
+    final elapsed = DateTime.now().difference(s.startedAt);
+    String two(int v) => v.toString().padLeft(2, '0');
+    final clock = '${two(elapsed.inHours)}:${two(elapsed.inMinutes % 60)}:${two(elapsed.inSeconds % 60)}';
 
+    // okvirni iznos do sada
+    String soFar = '—';
+    final p = _price;
+    if (p != null) {
+      final byTime = p.pricePerHour * elapsed.inMinutes / 60;
+      soFar = formatDin(byTime < p.minCharge ? p.minCharge : byTime);
+    }
+
+    const light = TextStyle(color: Color(0xFFDBEAFE), fontSize: 12);
+    const bold = TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: AppColors.primary,
+        borderRadius: BorderRadius.circular(22),
+        boxShadow: [BoxShadow(color: AppColors.primary.withValues(alpha: 0.3), blurRadius: 24, offset: const Offset(0, 10))],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const CircleAvatar(radius: 4, backgroundColor: Color(0xFF4ADE80)),
+              const SizedBox(width: 8),
+              Text(s.startedByDevice ? 'Parkiranje u toku (senzor)' : 'Parkiranje u toku',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600, fontSize: 13)),
+              const Spacer(),
+              Flexible(
+                child: Text('${widget.r.lotName} · ${widget.r.spotNumber}',
+                    overflow: TextOverflow.ellipsis, style: light.copyWith(fontSize: 13)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(clock,
+              style: const TextStyle(
+                  color: Colors.white, fontSize: 42, fontWeight: FontWeight.w800, height: 1,
+                  fontFeatures: [FontFeature.tabularFigures()])),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('Do sada (okvirno)', style: light),
+                  Text(soFar, style: bold),
+                ]),
+              ),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  const Text('Rezervisano do', style: light),
+                  Text(formatTime(widget.r.endAt), style: bold),
+                ]),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: Colors.white, foregroundColor: AppColors.primaryDark),
+              onPressed: widget.onEnd,
+              child: const Text('Završi i plati'),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// parkiranje je zavrseno, ali placanje nije uspelo
+class _UnpaidCard extends StatelessWidget {
+  const _UnpaidCard(this.s, {required this.onPay});
+  final Session s;
+  final VoidCallback onPay;
+
+  @override
+  Widget build(BuildContext context) => Card(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: Color(0xFFFDBA74), width: 1.5),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const IconTile(Icons.credit_card, color: AppColors.reserved, background: AppColors.reservedBg, size: 40),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const Text('Čeka plaćanje', style: TextStyle(fontWeight: FontWeight.w700)),
+                      Text('${s.lotName} · mesto ${s.spotNumber}',
+                          style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                    ]),
+                  ),
+                  Text(formatDin(s.amount ?? 0), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                ],
+              ),
+              if (s.resolutionNote != null) ...[
+                const SizedBox(height: 8),
+                Text('Napomena operatera: ${s.resolutionNote}',
+                    style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+              ],
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.lock_outline, size: 18),
+                  label: const Text('Plati sada'),
+                  onPressed: onPay,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+}
+
+// kvadratic sa datumom
+class _DateTile extends StatelessWidget {
+  const _DateTile(this.date, {this.muted = false});
+  final DateTime date;
+  final bool muted;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = muted ? AppColors.inactive : AppColors.primaryDark;
+    return Container(
+      width: 52,
+      height: 56,
+      decoration: BoxDecoration(
+        color: muted ? AppColors.inactiveBg : AppColors.primaryLight,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text('${date.day}', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800, height: 1, color: fg)),
+          Text(_months[date.month - 1], style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: fg)),
+        ],
+      ),
+    );
+  }
+}
+
+String _period(Reservation r) {
+  final sameDay = formatDate(r.startAt) == formatDate(r.endAt);
+  final end = sameDay ? formatTime(r.endAt) : '${formatDate(r.endAt)} ${formatTime(r.endAt)}';
+  return '${formatTime(r.startAt)} – $end';
+}
+
+// predstojeca rezervacija: otkazivanje i pocetak parkiranja
+class _UpcomingCard extends StatelessWidget {
+  const _UpcomingCard(this.r, {required this.onCancel, required this.onStart});
+  final Reservation r;
+  final VoidCallback onCancel, onStart;
+
+  @override
+  Widget build(BuildContext context) {
     final now = DateTime.now();
     final canStart = r.status == ReservationStatus.potvrdjena &&
         !now.isBefore(r.startAt.subtract(_earlyStart)) &&
         now.isBefore(r.endAt);
+    final confirmed = r.status == ReservationStatus.potvrdjena;
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.all(14),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
+                _DateTile(r.startAt),
+                const SizedBox(width: 12),
                 Expanded(
-                  child: Text('${r.lotName} – mesto ${r.spotNumber}',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                ),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: color.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('${r.lotName} · ${r.spotNumber}',
+                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                      const SizedBox(height: 3),
+                      Text('${_period(r)} · ${r.plateNumber}',
+                          style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                    ],
                   ),
-                  child: Text(label, style: TextStyle(color: color)),
                 ),
+                StatusPill(r.status.label,
+                    color: confirmed ? AppColors.freeText : AppColors.reserved,
+                    background: confirmed ? AppColors.freeBg : AppColors.reservedBg),
               ],
             ),
-            const SizedBox(height: 8),
-            Text('${formatDate(r.startAt)} ${formatTime(r.startAt)} – $end'),
-            Text('Tablice: ${r.plateNumber}'),
-            if (s != null) ...[
-              Text('Parkirano od ${formatTime(s.startedAt)}'
-                  '${s.endedAt != null ? ' do ${formatTime(s.endedAt!)}' : ''}'
-                  '${s.startedByDevice ? ' (senzor)' : ''}'),
-              if (s.coveredBySubscription)
-                const Text('Pokriveno pretplatom – bez naplate',
-                    style: TextStyle(fontWeight: FontWeight.bold))
-              else if (s.amount != null)
-                Text('${s.status == SessionStatus.zavrsena ? 'Plaćeno' : 'Za plaćanje'}: '
-                    '${formatDin(s.amount!)}',
-                    style: const TextStyle(fontWeight: FontWeight.bold)),
-              if (s.resolutionNote != null) Text('Napomena operatera: ${s.resolutionNote}'),
-            ],
-            if (r.status == ReservationStatus.potvrdjena && !canStart && now.isBefore(r.startAt))
-              Text('Parkiranje možete započeti od '
-                  '${formatTime(r.startAt.subtract(_earlyStart))}.',
-                  style: const TextStyle(color: Colors.grey)),
-            Align(
-              alignment: Alignment.centerRight,
-              child: Wrap(
-              spacing: 8,
+            const SizedBox(height: 10),
+            Row(
               children: [
-                if (r.status.canCancel)
-                  TextButton.icon(
-                      icon: const Icon(Icons.close), label: const Text('Otkaži'), onPressed: onCancel),
+                TextButton(
+                  style: TextButton.styleFrom(foregroundColor: AppColors.occupiedText),
+                  onPressed: onCancel,
+                  child: const Text('Otkaži'),
+                ),
+                const Spacer(),
                 if (canStart)
                   FilledButton.icon(
-                      icon: const Icon(Icons.play_arrow),
-                      label: const Text('Započni parkiranje'),
-                      onPressed: onStart),
-                if (s != null && s.status == SessionStatus.aktivna && s.endedAt == null)
-                  FilledButton.icon(
-                      icon: const Icon(Icons.stop),
-                      label: const Text('Završi parkiranje'),
-                      onPressed: onEnd),
-                if (waiting)
-                  FilledButton.icon(
-                      icon: const Icon(Icons.payment), label: const Text('Plati'), onPressed: onPay),
+                    style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+                    icon: const Icon(Icons.play_arrow),
+                    label: const Text('Započni parkiranje'),
+                    onPressed: onStart,
+                  )
+                else if (confirmed && now.isBefore(r.startAt))
+                  Text('Parkiranje od ${formatTime(r.startAt.subtract(_earlyStart))}',
+                      style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
               ],
             ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// prosla rezervacija: status i iznos
+class _PastCard extends StatelessWidget {
+  const _PastCard(this.r, {this.session});
+  final Reservation r;
+  final Session? session;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = session;
+    final color = reservationStatusColor(r.status);
+    String? amount;
+    if (s != null && s.coveredBySubscription) {
+      amount = 'Pretplata';
+    } else if (s?.amount != null) {
+      amount = formatDin(s!.amount!);
+    }
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Row(
+          children: [
+            _DateTile(r.startAt, muted: true),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('${r.lotName} · ${r.spotNumber}',
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 3),
+                  Text(
+                      s == null
+                          ? '${_period(r)} · ${r.plateNumber}'
+                          : 'Parkirano ${formatTime(s.startedAt)}'
+                              '${s.endedAt != null ? ' – ${formatTime(s.endedAt!)}' : ''} · ${r.plateNumber}',
+                      style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                  if (s?.resolutionNote != null)
+                    Text('Napomena: ${s!.resolutionNote}',
+                        style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                StatusPill(r.status.label, color: color, background: color.withValues(alpha: 0.12)),
+                if (amount != null) ...[
+                  const SizedBox(height: 6),
+                  Text(amount, style: const TextStyle(fontWeight: FontWeight.w700)),
+                ],
+              ],
             ),
           ],
         ),
@@ -1033,70 +1317,174 @@ class _ReservationCard extends StatelessWidget {
 
 // PLACANJE
 
-// prozor za simulirano placanje - isti za parkiranje, kaznu i pretplatu
+// ekran za simulirano placanje - isti za parkiranje, kaznu i pretplatu
 Future<bool> payDialog(
   BuildContext context, {
   required String title,
   required String subtitle,
   required double amount,
+  List<(String, String)> details = const [],
   required Future<(bool, String)> Function(bool decline) pay,
 }) async {
   final messenger = ScaffoldMessenger.of(context);
   var decline = false;
   var paying = false;
 
-  final result = await showDialog<(bool, String)>(
-    context: context,
-    builder: (ctx) => StatefulBuilder(
-      builder: (ctx, setState) => AlertDialog(
-        title: Text(title),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(subtitle),
-            const SizedBox(height: 8),
-            Text('Iznos: ${formatDin(amount)}', style: Theme.of(ctx).textTheme.titleLarge),
-            const SizedBox(height: 8),
-            const Text('Plaćanje je simulirano, podaci o kartici se ne unose.'),
-            CheckboxListTile(
-              contentPadding: EdgeInsets.zero,
-              value: decline,
-              onChanged: paying ? null : (v) => setState(() => decline = v!),
-              title: const Text('Simuliraj odbijenu karticu'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: paying ? null : () => Navigator.pop(ctx), child: const Text('Kasnije')),
-          FilledButton(
-            onPressed: paying
-                ? null
-                : () async {
-                    setState(() => paying = true);
-                    try {
-                      final r = await pay(decline);
-                      if (ctx.mounted) Navigator.pop(ctx, r);
-                    } on ApiException catch (e) {
-                      messenger.showSnackBar(SnackBar(content: Text(e.message)));
-                      if (ctx.mounted) Navigator.pop(ctx);
-                    }
-                  },
-            child: paying
-                ? const SizedBox(
-                    width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                : const Text('Plati'),
+  final wide = MediaQuery.sizeOf(context).width >= 600;
+
+  Widget content(BuildContext ctx, StateSetter setState) => SingleChildScrollView(
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(16, wide ? 20 : 12, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!wide) ...[
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration:
+                        BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(2)),
+                  ),
+                ),
+                const SizedBox(height: 14),
+              ],
+              Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 12),
+
+              // pregled
+              Card(
+                margin: EdgeInsets.zero,
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          const IconTile(Icons.local_parking, size: 44),
+                          const SizedBox(width: 12),
+                          Expanded(
+                              child: Text(subtitle,
+                                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
+                        ],
+                      ),
+                      if (details.isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        const Divider(),
+                        for (final (label, value) in details)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Text(label, style: const TextStyle(color: AppColors.textMuted)),
+                                Text(value, style: const TextStyle(fontWeight: FontWeight.w600)),
+                              ],
+                            ),
+                          ),
+                      ],
+                      const SizedBox(height: 12),
+                      const Divider(),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Ukupno', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                          Text(formatDin(amount),
+                              style: const TextStyle(
+                                  fontSize: 24, fontWeight: FontWeight.w800, color: AppColors.primaryDark)),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // nacin placanja (simulacija)
+              Card(
+                margin: EdgeInsets.zero,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  side: const BorderSide(color: AppColors.primary, width: 2),
+                ),
+                child: const ListTile(
+                  leading: IconTile(Icons.credit_card, size: 40),
+                  title: Text('Platna kartica', style: TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: Text('Simulirano plaćanje, podaci se ne unose'),
+                  trailing: Icon(Icons.radio_button_checked, color: AppColors.primary),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Card(
+                margin: EdgeInsets.zero,
+                child: SwitchListTile(
+                  value: decline,
+                  onChanged: paying ? null : (v) => setState(() => decline = v),
+                  title: const Text('Simuliraj odbijenu karticu', style: TextStyle(fontWeight: FontWeight.w600)),
+                  subtitle: const Text('Za prikaz neuspešnog plaćanja'),
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(54)),
+                onPressed: paying
+                    ? null
+                    : () async {
+                        setState(() => paying = true);
+                        try {
+                          final r = await pay(decline);
+                          if (ctx.mounted) Navigator.pop(ctx, r);
+                        } on ApiException catch (e) {
+                          messenger.showSnackBar(SnackBar(content: Text(e.message)));
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        }
+                      },
+                child: paying
+                    ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                    : Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(Icons.lock_outline, size: 18),
+                          const SizedBox(width: 8),
+                          Text('Plati ${formatDin(amount)}'),
+                        ],
+                      ),
+              ),
+              TextButton(
+                onPressed: paying ? null : () => Navigator.pop(ctx),
+                child: const Text('Kasnije'),
+              ),
+            ],
           ),
-        ],
-      ),
-    ),
-  );
+        ),
+      );
+
+  final result = wide
+      ? await showDialog<(bool, String)>(
+          context: context,
+          builder: (ctx) => Dialog(
+            backgroundColor: AppColors.background,
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 460),
+              child: StatefulBuilder(builder: content),
+            ),
+          ),
+        )
+      : await showModalBottomSheet<(bool, String)>(
+          context: context,
+          isScrollControlled: true,
+          backgroundColor: AppColors.background,
+          shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
+          builder: (ctx) => SafeArea(child: StatefulBuilder(builder: content)),
+        );
 
   if (result == null) return false;
   final (success, message) = result;
   messenger.showSnackBar(SnackBar(
-    backgroundColor: success ? Colors.green : Colors.red,
+    backgroundColor: success ? AppColors.free : AppColors.occupiedText,
     content: Text(message),
   ));
   return success;
@@ -1110,13 +1498,28 @@ Future<bool> payDialog(
           : 'Plaćanje nije uspelo: ${p.failureReason ?? 'odbijeno'}. Možete pokušati ponovo.',
     );
 
+// trajanje
+String formatDuration(Duration d) {
+  final h = d.inHours;
+  final m = d.inMinutes % 60;
+  if (h == 0) return '$m min';
+  return m == 0 ? '$h h' : '$h h $m min';
+}
+
 // placanje parkiranja
 Future<bool> payParking(BuildContext context, Session s) {
   final api = ParkingApi(context.read<ApiClient>());
   return payDialog(context,
       title: 'Plaćanje parkiranja',
-      subtitle: '${s.lotName} – mesto ${s.spotNumber}',
+      subtitle: '${s.lotName} · mesto ${s.spotNumber}\n${s.plateNumber}',
       amount: s.amount ?? 0,
+      details: [
+        ('Početak', '${formatDate(s.startedAt)} ${formatTime(s.startedAt)}'),
+        if (s.endedAt != null) ...[
+          ('Kraj', formatTime(s.endedAt!)),
+          ('Trajanje', formatDuration(s.endedAt!.difference(s.startedAt))),
+        ],
+      ],
       pay: (decline) async => _paymentResult(await api.pay(s.id, decline: decline)));
 }
 
@@ -1125,7 +1528,7 @@ Future<bool> payPenalty(BuildContext context, Penalty p) {
   final api = ParkingApi(context.read<ApiClient>());
   return payDialog(context,
       title: 'Plaćanje kazne',
-      subtitle: '${p.typeLabel}\n${p.lotName} – mesto ${p.spotNumber}',
+      subtitle: '${p.typeLabel}\n${p.lotName} · mesto ${p.spotNumber}',
       amount: p.amount,
       pay: (decline) async => _paymentResult(await api.payPenalty(p.id, decline: decline)));
 }
