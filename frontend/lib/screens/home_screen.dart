@@ -39,7 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
             _Tab('Profil', Icons.person_outline, Icons.person, ProfileHubScreen()),
           ],
         UserRole.operater => const [
-            _Tab('Pregled', Icons.dashboard_outlined, Icons.dashboard, LotsScreen()),
+            _Tab('Pregled', Icons.dashboard_outlined, Icons.dashboard, OperatorDashboardScreen()),
             _Tab('Mesta', Icons.local_parking_outlined, Icons.local_parking,
                 StaffLotsScreen(admin: false)),
             _Tab('Plaćanja', Icons.credit_card_outlined, Icons.credit_card, FailedPaymentsScreen()),

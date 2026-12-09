@@ -1,15 +1,317 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../api.dart';
 import '../auth.dart';
 import '../parking.dart';
+import '../theme.dart';
 import 'lots_screen.dart';
 import 'reservation_screens.dart';
 
 // Ekrani za OPERATERA i ADMINA
 // admin: true  -> upravlja lokacijama, mestima i cenovnicimaa
 // admin: false -> operater - stavlja mesta van upotrebe i vraca ih u upotrebu
+
+// PREGLED ZA OPERATERA - brojevi za sve parkinge, popunjenost i sta ceka operatera
+
+class OperatorDashboardScreen extends StatefulWidget {
+  const OperatorDashboardScreen({super.key});
+
+  @override
+  State<OperatorDashboardScreen> createState() => _OperatorDashboardScreenState();
+}
+
+class _OperatorDashboardScreenState extends State<OperatorDashboardScreen> {
+  (List<Lot>, int, int)? _data; // parkinzi, neuspela placanja, neplacene kazne
+  Object? _error;
+  DateTime? _updatedAt;
+  Timer? _timer;
+
+  ParkingApi get _api => ParkingApi(context.read<ApiClient>());
+
+  @override
+  void initState() {
+    super.initState();
+    _fetch();
+    // stanje mesta se menja (rezervacije, kasnije senzori) - osvezi na 30 s
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _fetch());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _fetch() async {
+    try {
+      final lots = await _api.lots();
+      final failed = await _api.searchSessions(SessionStatus.placanjeNeuspesno);
+      final penalties = await _api.searchPenalties(PenaltyStatus.neplacena);
+      if (!mounted) return;
+      setState(() {
+        _data = (lots, failed.length, penalties.length);
+        _error = null;
+        _updatedAt = DateTime.now();
+      });
+    } catch (e) {
+      if (mounted) setState(() => _error = e);
+    }
+  }
+
+  Future<void> _open(Widget screen) async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
+    _fetch();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    return Scaffold(
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Pregled parkinga'),
+            Text(
+              _updatedAt == null ? 'Danas, ${now.day}.${now.month}.' : 'Ažurirano u ${formatTime(_updatedAt!)}',
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400, color: AppColors.textMuted),
+            ),
+          ],
+        ),
+        actions: const [
+          Padding(
+            padding: EdgeInsets.only(right: 16),
+            child: StatusPill('Operater', color: AppColors.primaryDark, background: AppColors.primaryLight),
+          ),
+        ],
+      ),
+      body: Builder(builder: (context) {
+        if (_data == null && _error == null) return const Center(child: CircularProgressIndicator());
+        if (_data == null) {
+          return ErrorView(_error!, onRetry: () {
+            setState(() => _error = null);
+            _fetch();
+          });
+        }
+        final (lots, failed, unpaid) = _data!;
+        int sum(int Function(Lot) f) => lots.fold(0, (s, l) => s + f(l));
+        final total = sum((l) => l.totalSpots);
+
+        return RefreshIndicator(
+          onRefresh: _fetch,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+            children: [
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 10,
+                childAspectRatio: 2.1,
+                children: [
+                  _StatCard('Ukupno mesta', '$total', AppColors.primary, filled: true),
+                  _StatCard('Slobodno', '${sum((l) => l.freeSpots)}', AppColors.freeText),
+                  _StatCard('Zauzeto', '${sum((l) => l.occupiedSpots)}', AppColors.occupiedText),
+                  _StatCard('Rezervisano', '${sum((l) => l.reservedSpots)}', AppColors.reserved),
+                ],
+              ),
+              const SizedBox(height: 16),
+
+              // sta ceka operatera
+              if (failed > 0)
+                _AlertCard(
+                  icon: Icons.credit_card_off,
+                  title: failed == 1 ? '1 neuspešno plaćanje' : '$failed neuspešnih plaćanja',
+                  subtitle: 'Čekaju razrešenje operatera',
+                  color: AppColors.occupiedText,
+                  background: AppColors.occupiedBg,
+                  onTap: () => _open(const FailedPaymentsScreen()),
+                ),
+              if (unpaid > 0)
+                _AlertCard(
+                  icon: Icons.warning_amber,
+                  title: unpaid == 1 ? '1 neplaćena kazna' : '$unpaid neplaćenih kazni',
+                  subtitle: 'Pregled i poništavanje neosnovanih',
+                  color: AppColors.reserved,
+                  background: AppColors.reservedBg,
+                  onTap: () => _open(const PenaltiesScreen()),
+                ),
+              if (failed > 0 || unpaid > 0) const SizedBox(height: 10),
+
+              const Text('Popunjenost po parkingu', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 8),
+              if (lots.isEmpty) const Text('Još nema nijedne lokacije.'),
+              Card(
+                margin: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    for (var i = 0; i < lots.length; i++) ...[
+                      if (i > 0) const Divider(indent: 16, endIndent: 16),
+                      _OccupancyRow(lots[i],
+                          onTap: () => _open(ManageLotScreen(lot: lots[i], admin: false))),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+      }),
+    );
+  }
+}
+
+class _StatCard extends StatelessWidget {
+  const _StatCard(this.label, this.value, this.color, {this.filled = false});
+  final String label;
+  final String value;
+  final Color color;
+  final bool filled;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: filled ? color : Colors.white,
+          borderRadius: BorderRadius.circular(18),
+          border: filled ? null : Border.all(color: AppColors.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(label,
+                style: TextStyle(fontSize: 13, color: filled ? const Color(0xFFDBEAFE) : AppColors.textMuted)),
+            Text(value,
+                style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: filled ? Colors.white : color)),
+          ],
+        ),
+      );
+}
+
+class _AlertCard extends StatelessWidget {
+  const _AlertCard({
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.color,
+    required this.background,
+    required this.onTap,
+  });
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color color;
+  final Color background;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Card(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: BorderSide(color: color.withValues(alpha: 0.35), width: 1.5),
+        ),
+        child: ListTile(
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          leading: IconTile(icon, color: color, background: background),
+          title: Text(title, style: const TextStyle(fontWeight: FontWeight.w700)),
+          subtitle: Text(subtitle),
+          trailing: FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: color, minimumSize: const Size(0, 38)),
+            onPressed: onTap,
+            child: const Text('Pogledaj'),
+          ),
+        ),
+      );
+}
+
+// jedan parking: naziv, zauzeto/ukupno, procenat i traka
+class _OccupancyRow extends StatelessWidget {
+  const _OccupancyRow(this.lot, {required this.onTap});
+  final Lot lot;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = lot.totalSpots;
+    final used = total - lot.freeSpots;
+    final share = total == 0 ? 0.0 : used / total;
+    final full = total > 0 && lot.freeSpots == 0;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(child: Text(lot.name, style: const TextStyle(fontWeight: FontWeight.w600))),
+                Text(full ? '$used / $total · Puno' : '$used / $total · ${(share * 100).round()}%',
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: full ? AppColors.occupiedText : AppColors.textMuted,
+                        fontWeight: full ? FontWeight.w600 : FontWeight.w400)),
+                const Icon(Icons.chevron_right, size: 18, color: Color(0xFF94A3B8)),
+              ],
+            ),
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: share,
+                minHeight: 8,
+                backgroundColor: AppColors.border,
+                color: full ? AppColors.occupied : AppColors.primary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// jedno mesto u mrezi za operatera/admina 
+class StaffSpotCell extends StatelessWidget {
+  const StaffSpotCell(this.spot, {super.key, required this.onTap});
+  final Spot spot;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final (Color bg, Color fg, Color border, String label, IconData? icon) = switch (spot.status) {
+      SpotStatus.slobodno => (Colors.white, AppColors.freeText, AppColors.free, 'Slobodno', null),
+      SpotStatus.rezervisano => (AppColors.reservedBg, AppColors.reserved, AppColors.reservedBg, 'Rezerv.', null),
+      SpotStatus.zauzeto =>
+        (AppColors.occupiedBg, AppColors.occupiedText, AppColors.occupiedBg, 'Zauzeto', Icons.directions_car_filled),
+      SpotStatus.vanUpotrebe =>
+        (AppColors.inactiveBg, AppColors.inactive, const Color(0xFFCBD5E1), 'Van upotr.', Icons.block),
+    };
+    return Material(
+      color: bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: BorderSide(color: border, width: 2),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(spot.spotNumber, style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: 13)),
+            if (icon != null) Icon(icon, size: 18, color: fg),
+            Text(label, style: TextStyle(color: fg, fontSize: 10, fontWeight: FontWeight.w600)),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 // LISTA LOKACIJA
 
@@ -90,7 +392,7 @@ class _StaffLotsScreenState extends State<StaffLotsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.admin ? 'Lokacije, mesta i cenovnici' : 'Status mesta')),
+      appBar: AppBar(title: Text(widget.admin ? 'Parkinzi' : 'Stanje mesta')),
       floatingActionButton: widget.admin
           ? FloatingActionButton.extended(
               onPressed: () => _editLot(),
@@ -114,25 +416,9 @@ class _StaffLotsScreenState extends State<StaffLotsScreen> {
               children: [
                 for (final lot in lots)
                   Card(
-                    color: lot.active ? null : Colors.grey.shade200,
-                    child: ListTile(
-                      leading: const Icon(Icons.local_parking, size: 36),
-                      title: Text(lot.name + (lot.active ? '' : ' (neaktivna)'),
-                          style: const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text('${lot.address}\n'
-                          'Mesta: ${lot.totalSpots} od ${lot.capacity}, slobodno: ${lot.freeSpots}'),
-                      isThreeLine: true,
-                      trailing: widget.admin
-                          ? PopupMenuButton<String>(
-                              onSelected: (v) => v == 'edit' ? _editLot(lot) : _toggleActive(lot),
-                              itemBuilder: (_) => [
-                                const PopupMenuItem(value: 'edit', child: Text('Izmeni')),
-                                PopupMenuItem(
-                                    value: 'toggle',
-                                    child: Text(lot.active ? 'Deaktiviraj' : 'Aktiviraj')),
-                              ],
-                            )
-                          : const Icon(Icons.chevron_right),
+                    color: lot.active ? null : AppColors.inactiveBg,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(18),
                       onTap: () async {
                         await Navigator.push(
                             context,
@@ -140,6 +426,68 @@ class _StaffLotsScreenState extends State<StaffLotsScreen> {
                                 builder: (_) => ManageLotScreen(lot: lot, admin: widget.admin)));
                         _refresh(); // broj mesta se mozda promenio
                       },
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
+                        child: Column(
+                          children: [
+                            Row(
+                              children: [
+                                IconTile(Icons.local_parking,
+                                    color: lot.active ? AppColors.primary : AppColors.inactive,
+                                    background: lot.active ? AppColors.primaryLight : Colors.white),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(lot.name,
+                                          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                                      Text(lot.address,
+                                          style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                                    ],
+                                  ),
+                                ),
+                                if (!lot.active)
+                                  const StatusPill('Neaktivna',
+                                      color: AppColors.inactive, background: Colors.white),
+                                if (widget.admin)
+                                  PopupMenuButton<String>(
+                                    onSelected: (v) => v == 'edit' ? _editLot(lot) : _toggleActive(lot),
+                                    itemBuilder: (_) => [
+                                      const PopupMenuItem(value: 'edit', child: Text('Izmeni')),
+                                      PopupMenuItem(
+                                          value: 'toggle',
+                                          child: Text(lot.active ? 'Deaktiviraj' : 'Aktiviraj')),
+                                    ],
+                                  )
+                                else
+                                  const Icon(Icons.chevron_right, color: Color(0xFF94A3B8)),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Padding(
+                              padding: const EdgeInsets.only(right: 8),
+                              child: Row(
+                                children: [
+                                  _CountChip('${lot.freeSpots}', 'slobodno', AppColors.freeText, AppColors.freeBg),
+                                  const SizedBox(width: 6),
+                                  _CountChip('${lot.reservedSpots}', 'rezerv.', AppColors.reserved, AppColors.reservedBg),
+                                  const SizedBox(width: 6),
+                                  _CountChip('${lot.occupiedSpots}', 'zauzeto', AppColors.occupiedText, AppColors.occupiedBg),
+                                  const SizedBox(width: 6),
+                                  _CountChip('${lot.outOfServiceSpots}', 'van upotr.', AppColors.inactive, AppColors.inactiveBg),
+                                ],
+                              ),
+                            ),
+                            if (widget.admin && lot.totalSpots != lot.capacity)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Text('Napravljeno ${lot.totalSpots} od ${lot.capacity} mesta',
+                                    style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                              ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
               ],
@@ -149,6 +497,29 @@ class _StaffLotsScreenState extends State<StaffLotsScreen> {
       ),
     );
   }
+}
+
+class _CountChip extends StatelessWidget {
+  const _CountChip(this.value, this.label, this.color, this.background);
+  final String value;
+  final String label;
+  final Color color;
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(10)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(value, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: color)),
+              Text(label, style: TextStyle(fontSize: 11, color: color)),
+            ],
+          ),
+        ),
+      );
 }
 
 // UPRAVLJANJE LOKACIJOM
@@ -280,38 +651,58 @@ class _ManageLotScreenState extends State<ManageLotScreen> {
     if (saved) _refresh();
   }
 
-  // klik na mesto - mali popup sa akcijama
+  // klik na mesto - panel odozdo sa stanjem i akcijama
   void _spotActions(Spot spot) {
-    showDialog(
+    final out = spot.status == SpotStatus.vanUpotrebe;
+    showModalBottomSheet(
       context: context,
-      builder: (ctx) => SimpleDialog(
-        title: Text('Mesto ${spot.spotNumber}'),
-        children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-              child: Text(spot.status.label +
-                  (spot.outOfServiceReason != null ? ' – ${spot.outOfServiceReason}' : '')),
-            ),
-            if (widget.admin)
-              ListTile(
-                leading: const Icon(Icons.edit),
-                title: const Text('Promeni oznaku'),
-                onTap: () {
+      showDragHandle: true,
+      backgroundColor: Colors.white,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text('Mesto ${spot.spotNumber}',
+                        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700)),
+                  ),
+                  StatusPill(spot.status.label,
+                      color: spotColor(spot.status), background: spotColor(spot.status).withValues(alpha: 0.12)),
+                ],
+              ),
+              if (spot.outOfServiceReason != null) ...[
+                const SizedBox(height: 6),
+                Text('Razlog: ${spot.outOfServiceReason}', style: const TextStyle(color: AppColors.textMuted)),
+              ],
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                style: out ? null : FilledButton.styleFrom(backgroundColor: AppColors.inactive),
+                icon: Icon(out ? Icons.check_circle_outline : Icons.block),
+                label: Text(out ? 'Vrati u upotrebu' : 'Stavi van upotrebe'),
+                onPressed: () {
                   Navigator.pop(ctx);
-                  _renameSpot(spot);
+                  _toggleOutOfService(spot);
                 },
               ),
-            ListTile(
-              leading: Icon(spot.status == SpotStatus.vanUpotrebe ? Icons.check_circle : Icons.block),
-              title: Text(spot.status == SpotStatus.vanUpotrebe
-                  ? 'Vrati u upotrebu'
-                  : 'Stavi van upotrebe'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _toggleOutOfService(spot);
-              },
-            ),
-        ],
+              if (widget.admin) ...[
+                const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  icon: const Icon(Icons.edit_outlined),
+                  label: const Text('Promeni oznaku'),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _renameSpot(spot);
+                  },
+                ),
+              ],
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -369,39 +760,46 @@ class _ManageLotScreenState extends State<ManageLotScreen> {
             child: ListView(
               padding: const EdgeInsets.all(16),
               children: [
-                Text('${widget.lot.address} · kapacitet ${widget.lot.capacity}'),
-                const SizedBox(height: 16),
-                Text('Mesta (${spots.length})', style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 4),
-                Text(widget.admin
-                    ? 'Kliknite na mesto da promenite oznaku ili ga stavite van upotrebe.'
-                    : 'Kliknite na mesto da ga stavite van upotrebe ili vratite u upotrebu.'),
-                const SizedBox(height: 8),
-                const SpotLegend(),
+                Text('${widget.lot.address} · kapacitet ${widget.lot.capacity}',
+                    style: const TextStyle(color: AppColors.textMuted)),
                 const SizedBox(height: 12),
-                if (spots.isEmpty) const Text('Na ovoj lokaciji još nema mesta.'),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                Row(
                   children: [
-                    for (final s in spots)
-                      InkWell(
-                        onTap: () => _spotActions(s),
-                        child: Container(
-                          width: 64,
-                          height: 48,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: spotColor(s.status),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Text(s.spotNumber,
-                              style: const TextStyle(
-                                  color: Colors.white, fontWeight: FontWeight.bold)),
-                        ),
-                      ),
+                    for (final st in SpotStatus.values) ...[
+                      _CountChip('${spots.where((x) => x.status == st).length}', st.label.toLowerCase(),
+                          spotColor(st), spotColor(st).withValues(alpha: 0.1)),
+                      if (st != SpotStatus.values.last) const SizedBox(width: 6),
+                    ],
                   ],
                 ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Text('Mesta (${spots.length})',
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    const Spacer(),
+                    const Text('Kliknite na mesto', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (spots.isEmpty)
+                  const Text('Na ovoj lokaciji još nema mesta.')
+                else
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: Padding(
+                      padding: const EdgeInsets.all(12),
+                      child: GridView.count(
+                        crossAxisCount: MediaQuery.sizeOf(context).width > 700 ? 8 : 4,
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        mainAxisSpacing: 8,
+                        crossAxisSpacing: 8,
+                        childAspectRatio: 1.05,
+                        children: [for (final sp in spots) StaffSpotCell(sp, onTap: () => _spotActions(sp))],
+                      ),
+                    ),
+                  ),
                 if (widget.admin) ...[
                   const SizedBox(height: 12),
                   Wrap(spacing: 8, children: [
@@ -436,7 +834,7 @@ class _ManageLotScreenState extends State<ManageLotScreen> {
                         trailing: Text(
                           identical(p, current) ? 'važi' : (p.validFrom.isAfter(now) ? 'budući' : 'stari'),
                           style: TextStyle(
-                              color: identical(p, current) ? Colors.green : Colors.grey,
+                              color: identical(p, current) ? AppColors.free : AppColors.inactive,
                               fontWeight: FontWeight.bold),
                         ),
                       ),
@@ -702,7 +1100,7 @@ class _FailedPaymentsScreenState extends State<FailedPaymentsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Neuspela plaćanja')),
+      appBar: AppBar(title: const Text('Neuspešna plaćanja')),
       body: FutureBuilder(
         future: _sessions,
         builder: (context, snapshot) {
@@ -711,25 +1109,70 @@ class _FailedPaymentsScreenState extends State<FailedPaymentsScreen> {
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
           final list = snapshot.data!;
-          if (list.isEmpty) return const Center(child: Text('Nema neuspelih plaćanja.'));
+          if (list.isEmpty) {
+            return const Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(Icons.check_circle_outline, size: 48, color: AppColors.free),
+                  SizedBox(height: 12),
+                  Text('Nema neuspešnih plaćanja.', style: TextStyle(color: AppColors.textMuted)),
+                ],
+              ),
+            );
+          }
           return RefreshIndicator(
             onRefresh: _refresh,
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
               children: [
+                Text(list.length == 1 ? '1 plaćanje čeka razrešenje' : '${list.length} plaćanja čeka razrešenje',
+                    style: const TextStyle(color: AppColors.textMuted)),
+                const SizedBox(height: 8),
                 for (final s in list)
                   Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.warning_amber, color: Colors.orange),
-                      title: Text('${s.lotName} – mesto ${s.spotNumber}',
-                          style: const TextStyle(fontWeight: FontWeight.bold)),
-                      subtitle: Text('Tablice: ${s.plateNumber}\n'
-                          '${formatDate(s.startedAt)} ${formatTime(s.startedAt)}'
-                          '${s.endedAt != null ? ' – ${formatTime(s.endedAt!)}' : ''}'
-                          ' · ${formatDin(s.amount ?? 0)}'),
-                      isThreeLine: true,
-                      trailing: FilledButton(
-                          onPressed: () => _resolve(s), child: const Text('Zatvori')),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const IconTile(Icons.credit_card_off,
+                                  color: AppColors.occupiedText, background: AppColors.occupiedBg, size: 40),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(s.plateNumber,
+                                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                                    Text('${s.lotName} · ${s.spotNumber}',
+                                        style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                                  ],
+                                ),
+                              ),
+                              Text(formatDin(s.amount ?? 0),
+                                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                              'Parkirano ${formatDate(s.startedAt)} ${formatTime(s.startedAt)}'
+                              '${s.endedAt != null ? ' – ${formatTime(s.endedAt!)}' : ''}',
+                              style: const TextStyle(fontSize: 13, color: AppColors.textMuted)),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.icon(
+                              style: FilledButton.styleFrom(minimumSize: const Size(0, 44)),
+                              icon: const Icon(Icons.task_alt, size: 20),
+                              label: const Text('Označi kao razrešeno'),
+                              onPressed: () => _resolve(s),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
               ],
@@ -797,23 +1240,33 @@ class _PenaltiesScreenState extends State<PenaltiesScreen> {
       body: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-            child: Row(children: [
-              const Text('Prikaži: '),
-              DropdownButton<PenaltyStatus>(
-                value: _status,
-                items: [
-                  for (final s in PenaltyStatus.values)
-                    DropdownMenuItem(value: s, child: Text(s.label)),
-                ],
-                onChanged: (v) {
-                  _status = v!;
-                  _refresh();
-                },
-              ),
-            ]),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+            child: Row(
+              children: [
+                for (final st in PenaltyStatus.values)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(switch (st) {
+                        PenaltyStatus.neplacena => 'Neplaćene',
+                        PenaltyStatus.placena => 'Plaćene',
+                        PenaltyStatus.ponistena => 'Poništene',
+                      }),
+                      selected: st == _status,
+                      showCheckmark: false,
+                      labelStyle: TextStyle(
+                        color: st == _status ? Colors.white : AppColors.text,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      onSelected: (_) {
+                        _status = st;
+                        _refresh();
+                      },
+                    ),
+                  ),
+              ],
+            ),
           ),
-          const Divider(),
           Expanded(
             child: FutureBuilder(
               future: _penalties,
@@ -823,29 +1276,16 @@ class _PenaltiesScreenState extends State<PenaltiesScreen> {
                 }
                 if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
                 final list = snapshot.data!;
-                if (list.isEmpty) return const Center(child: Text('Nema kazni sa ovim statusom.'));
+                if (list.isEmpty) {
+                  return const Center(
+                      child: Text('Nema kazni sa ovim statusom.', style: TextStyle(color: AppColors.textMuted)));
+                }
                 return RefreshIndicator(
                   onRefresh: _refresh,
                   child: ListView(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     children: [
-                      for (final p in list)
-                        Card(
-                          child: ListTile(
-                            leading: const Icon(Icons.gavel),
-                            title: Text('${p.typeLabel} · ${formatDin(p.amount)}',
-                                style: const TextStyle(fontWeight: FontWeight.bold)),
-                            subtitle: Text('${p.lotName} – mesto ${p.spotNumber} · '
-                                'tablice ${p.plateNumber}\n'
-                                '${formatDate(p.createdAt)} ${formatTime(p.createdAt)}'
-                                '${p.reason != null ? ' · ${p.reason}' : ''}'),
-                            isThreeLine: true,
-                            trailing: p.status == PenaltyStatus.neplacena
-                                ? TextButton(
-                                    onPressed: () => _void(p), child: const Text('Poništi'))
-                                : null,
-                          ),
-                        ),
+                      for (final p in list) _PenaltyCard(p, onVoid: () => _void(p)),
                     ],
                   ),
                 );
@@ -853,6 +1293,72 @@ class _PenaltiesScreenState extends State<PenaltiesScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _PenaltyCard extends StatelessWidget {
+  const _PenaltyCard(this.p, {required this.onVoid});
+  final Penalty p;
+  final VoidCallback onVoid;
+
+  @override
+  Widget build(BuildContext context) {
+    final (Color fg, Color bg) = switch (p.status) {
+      PenaltyStatus.neplacena => (AppColors.reserved, AppColors.reservedBg),
+      PenaltyStatus.placena => (AppColors.freeText, AppColors.freeBg),
+      PenaltyStatus.ponistena => (AppColors.inactive, AppColors.inactiveBg),
+    };
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const IconTile(Icons.warning_amber, color: AppColors.reserved, background: AppColors.reservedBg, size: 40),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(p.plateNumber, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                      Text(p.typeLabel, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                    ],
+                  ),
+                ),
+                Text(formatDin(p.amount), style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w800)),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                      '${p.lotName} · ${p.spotNumber} · ${formatDate(p.createdAt)}'
+                      '${p.reason != null ? '\nObrazloženje: ${p.reason}' : ''}',
+                      style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                ),
+                StatusPill(p.status.label, color: fg, background: bg),
+                if (p.status == PenaltyStatus.neplacena) ...[
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.occupiedText,
+                      side: const BorderSide(color: Color(0xFFFCA5A5), width: 1.5),
+                      minimumSize: const Size(0, 36),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                    ),
+                    onPressed: onVoid,
+                    child: const Text('Poništi'),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }
