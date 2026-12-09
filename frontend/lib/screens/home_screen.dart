@@ -30,7 +30,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   static List<_Tab> _tabsFor(UserRole role) => switch (role) {
         UserRole.vozac => const [
-            _Tab('Mapa', Icons.map_outlined, Icons.map, LotsScreen()),
+            _Tab('Mapa', Icons.map_outlined, Icons.map, MapScreen()),
             _Tab('Rezervacije', Icons.confirmation_number_outlined, Icons.confirmation_number,
                 MyReservationsScreen()),
             _Tab('Istorija', Icons.history, Icons.history, HistoryScreen()),

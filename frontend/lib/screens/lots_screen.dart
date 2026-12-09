@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../api.dart';
@@ -6,6 +8,425 @@ import '../auth.dart';
 import '../parking.dart';
 import '../theme.dart';
 import 'reservation_screens.dart';
+
+// MAPA - pocetni ekran vozaca
+
+// centar Kragujevca
+const kragujevac = LatLng(44.0128, 20.9114);
+
+// pozicija parkinga na mapi
+// PRIVREMENO: dok backend ne vraca latitude/longitude, parking se crta
+// pored centra grada (pomeraj zavisi od id-ja, da se pinovi ne preklapaju)
+LatLng lotPosition(Lot lot) {
+  if (lot.latitude != null && lot.longitude != null) {
+    return LatLng(lot.latitude!, lot.longitude!);
+  }
+  const offsets = [
+    (0.0, 0.0), (0.004, -0.007), (-0.004, 0.006), (0.006, 0.006),
+    (-0.005, -0.005), (0.001, 0.011), (-0.008, 0.001), (0.008, -0.001),
+  ];
+  final (dLat, dLng) = offsets[lot.id % offsets.length];
+  return LatLng(kragujevac.latitude + dLat, kragujevac.longitude + dLng);
+}
+
+class MapScreen extends StatefulWidget {
+  const MapScreen({super.key});
+
+  @override
+  State<MapScreen> createState() => _MapScreenState();
+}
+
+class _MapScreenState extends State<MapScreen> {
+  final _map = MapController();
+  late Future<List<Lot>> _lots;
+  Lot? _selected;
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _lots = _load();
+  }
+
+  Future<List<Lot>> _load() => ParkingApi(context.read<ApiClient>()).lots();
+
+  void _reload() => setState(() {
+        _selected = null;
+        _lots = _load();
+      });
+
+  void _select(Lot lot) {
+    setState(() => _selected = lot);
+    _map.move(lotPosition(lot), 15.5);
+  }
+
+  bool _matches(Lot lot) {
+    final q = _query.trim().toLowerCase();
+    return q.isEmpty || lot.name.toLowerCase().contains(q) || lot.address.toLowerCase().contains(q);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: FutureBuilder(
+        future: _lots,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) {
+            return SafeArea(child: ErrorView(snapshot.error!, onRetry: _reload));
+          }
+          final lots = snapshot.data!.where(_matches).toList();
+
+          return Stack(
+            children: [
+              FlutterMap(
+                mapController: _map,
+                options: MapOptions(
+                  initialCenter: kragujevac,
+                  initialZoom: 14.5,
+                  onTap: (_, __) => setState(() => _selected = null),
+                ),
+                children: [
+                  TileLayer(
+                    urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                    userAgentPackageName: 'com.smartpark.smartpark_app',
+                  ),
+                  MarkerLayer(
+                    markers: [
+                      for (final lot in lots)
+                        Marker(
+                          point: lotPosition(lot),
+                          width: 96,
+                          height: 54,
+                          alignment: Alignment.topCenter, // vrh pina je iznad tacke
+                          child: GestureDetector(
+                            onTap: () => _select(lot),
+                            child: _LotPin(lot, selected: _selected?.id == lot.id),
+                          ),
+                        ),
+                    ],
+                  ),
+                  SimpleAttributionWidget(
+                    source: const Text('OpenStreetMap'),
+                    alignment: Alignment.bottomLeft,
+                  ),
+                ],
+              ),
+
+              // naslov i pretraga
+              SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text('Pronađi parking',
+                          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: AppColors.text)),
+                      const SizedBox(height: 10),
+                      Material(
+                        elevation: 6,
+                        shadowColor: Colors.black26,
+                        borderRadius: BorderRadius.circular(16),
+                        child: TextField(
+                          onChanged: (v) => setState(() {
+                            _query = v;
+                            _selected = null;
+                          }),
+                          decoration: InputDecoration(
+                            hintText: 'Pretraži parking ili adresu',
+                            prefixIcon: const Icon(Icons.search, color: AppColors.primary),
+                            fillColor: Colors.white,
+                            border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+                            enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // dugme: vrati mapu na centar grada
+              Positioned(
+                right: 16,
+                bottom: _selected == null ? 24 : 330,
+                child: FloatingActionButton.small(
+                  heroTag: 'centar',
+                  tooltip: 'Centar grada',
+                  backgroundColor: Colors.white,
+                  foregroundColor: AppColors.text,
+                  onPressed: () => _map.move(kragujevac, 14.5),
+                  child: const Icon(Icons.my_location),
+                ),
+              ),
+
+              if (lots.isEmpty)
+                const Positioned(
+                  left: 16,
+                  right: 16,
+                  bottom: 24,
+                  child: Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: Text('Nema parkinga za ovu pretragu.', textAlign: TextAlign.center),
+                    ),
+                  ),
+                ),
+
+              // kartica izabranog parkinga
+              if (_selected != null)
+                Positioned(
+                  left: 12,
+                  right: 12,
+                  bottom: 12,
+                  child: _LotSheet(
+                    lot: _selected!,
+                    onReserved: _reload,
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+// pin na mapi "P" + broj slobodnih mesta
+class _LotPin extends StatelessWidget {
+  const _LotPin(this.lot, {required this.selected});
+  final Lot lot;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    final full = lot.freeSpots == 0;
+    final color = full
+        ? AppColors.inactive
+        : selected
+            ? AppColors.primaryDark
+            : AppColors.primary;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.fromLTRB(5, 5, 11, 5),
+          decoration: BoxDecoration(
+            color: color,
+            borderRadius: BorderRadius.circular(999),
+            boxShadow: [
+              if (selected) BoxShadow(color: AppColors.primary.withValues(alpha: 0.3), spreadRadius: 5),
+              const BoxShadow(color: Colors.black26, blurRadius: 8, offset: Offset(0, 3)),
+            ],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 24,
+                height: 24,
+                alignment: Alignment.center,
+                decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                child: Text('P', style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 13)),
+              ),
+              const SizedBox(width: 6),
+              Text(full ? 'Puno' : '${lot.freeSpots}',
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14)),
+            ],
+          ),
+        ),
+        Transform.translate(
+          offset: const Offset(0, -5),
+          child: Transform.rotate(
+            angle: 0.785398, // 45 stepeni - "repic" pina
+            child: Container(width: 10, height: 10, color: color),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+// kartica odozdo - naziv, cena, popunjenost, dugme za rezervaciju
+class _LotSheet extends StatefulWidget {
+  const _LotSheet({required this.lot, required this.onReserved});
+  final Lot lot;
+  final VoidCallback onReserved;
+
+  @override
+  State<_LotSheet> createState() => _LotSheetState();
+}
+
+class _LotSheetState extends State<_LotSheet> {
+  late Future<PriceList?> _price;
+
+  @override
+  void initState() {
+    super.initState();
+    _price = ParkingApi(context.read<ApiClient>()).priceList(widget.lot.id);
+  }
+
+  @override
+  void didUpdateWidget(covariant _LotSheet old) {
+    super.didUpdateWidget(old);
+    if (old.lot.id != widget.lot.id) {
+      _price = ParkingApi(context.read<ApiClient>()).priceList(widget.lot.id);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final lot = widget.lot;
+    final total = lot.totalSpots == 0 ? 1 : lot.totalSpots;
+    final freeShare = lot.freeSpots / total;
+
+    return Card(
+      elevation: 8,
+      shadowColor: Colors.black26,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        child: FutureBuilder(
+          future: _price,
+          builder: (context, snapshot) {
+            final loading = snapshot.connectionState != ConnectionState.done;
+            final price = snapshot.data;
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Container(
+                      width: 56,
+                      height: 56,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                          color: AppColors.primaryLight, borderRadius: BorderRadius.circular(16)),
+                      child: const Text('P',
+                          style: TextStyle(fontSize: 28, fontWeight: FontWeight.w800, color: AppColors.primary)),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(lot.name, style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                          const SizedBox(height: 2),
+                          Text(lot.address, style: const TextStyle(color: AppColors.textMuted, fontSize: 13)),
+                        ],
+                      ),
+                    ),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          loading ? '…' : price == null ? '—' : formatDin(price.pricePerHour),
+                          style: const TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
+                        ),
+                        const Text('po satu', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                      ],
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text('${lot.freeSpots} slobodnih od ${lot.totalSpots}',
+                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                    Text('${(freeShare * 100).round()}% slobodno',
+                        style: const TextStyle(color: AppColors.textMuted, fontSize: 13)),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(4),
+                  child: LinearProgressIndicator(
+                    value: freeShare,
+                    minHeight: 8,
+                    backgroundColor: AppColors.border,
+                    color: AppColors.free,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    _StatBox('${lot.freeSpots}', 'Slobodno', AppColors.freeText, AppColors.freeBg),
+                    const SizedBox(width: 8),
+                    _StatBox('${lot.reservedSpots}', 'Rezervisano', AppColors.reserved, AppColors.reservedBg),
+                    const SizedBox(width: 8),
+                    _StatBox('${lot.occupiedSpots}', 'Zauzeto', AppColors.occupiedText, AppColors.occupiedBg),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    OutlinedButton(
+                      onPressed: () => Navigator.push(
+                          context, MaterialPageRoute(builder: (_) => LotDetailScreen(lot: lot))),
+                      child: const Text('Detalji'),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: FilledButton(
+                        // rezervacija je moguca samo ako ima slobodnih mesta i cenovnik
+                        onPressed: loading || price == null || lot.freeSpots == 0
+                            ? null
+                            : () async {
+                                final done = await Navigator.push<bool>(context,
+                                    MaterialPageRoute(builder: (_) => NewReservationScreen(lot: lot)));
+                                if (done == true) widget.onReserved();
+                              },
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(price == null && !loading ? 'Nema cenovnika' : 'Izaberi mesto'),
+                            const SizedBox(width: 8),
+                            const Icon(Icons.arrow_forward, size: 20),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _StatBox extends StatelessWidget {
+  const _StatBox(this.value, this.label, this.color, this.background);
+  final String value;
+  final String label;
+  final Color color;
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(color: background, borderRadius: BorderRadius.circular(12)),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(value, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: color)),
+              Text(label, style: TextStyle(fontSize: 12, color: color)),
+            ],
+          ),
+        ),
+      );
+}
 
 // LISTA LOKACIJA
 

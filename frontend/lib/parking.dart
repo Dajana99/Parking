@@ -15,6 +15,10 @@ class Lot {
   final int reservedSpots;
   final int occupiedSpots;
   final int outOfServiceSpots;
+  // koordinate i cena po satu
+  final double? latitude;
+  final double? longitude;
+  final double? pricePerHour;
 
   Lot.fromJson(Map<String, dynamic> json)
       : id = (json['id'] as num).toInt(),
@@ -26,7 +30,10 @@ class Lot {
         freeSpots = (json['freeSpots'] as num).toInt(),
         reservedSpots = (json['reservedSpots'] as num).toInt(),
         occupiedSpots = (json['occupiedSpots'] as num).toInt(),
-        outOfServiceSpots = (json['outOfServiceSpots'] as num).toInt();
+        outOfServiceSpots = (json['outOfServiceSpots'] as num).toInt(),
+        latitude = (json['latitude'] as num?)?.toDouble(),
+        longitude = (json['longitude'] as num?)?.toDouble(),
+        pricePerHour = (json['pricePerHour'] as num?)?.toDouble();
 }
 
 // Status mesta

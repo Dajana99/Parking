@@ -16,6 +16,9 @@ dependencies:
   provider: ^6.1.2
   # Bezbedno cuvanje JWT tokena
   flutter_secure_storage: ^9.2.2
+  # Mapa (OpenStreetMap, bez API kljuca)
+  flutter_map: ^8.2.1
+  latlong2: '>=0.9.1 <0.11.0'
 
 dev_dependencies:
   flutter_test:
