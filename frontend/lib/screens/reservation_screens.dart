@@ -1535,8 +1535,35 @@ Future<bool> payPenalty(BuildContext context, Penalty p) {
 
 // ISTORIJA PARKIRANJA, KAZNI, PLACANJA I PRETPLATA
 
+enum HistoryFilter {
+  sve('Sve'),
+  parkiranja('Parkiranja'),
+  placanja('Plaćanja'),
+  kazne('Kazne'),
+  pretplate('Pretplate');
+
+  const HistoryFilter(this.label);
+  final String label;
+}
+
+const _monthNames = [
+  'januar', 'februar', 'mart', 'april', 'maj', 'jun',
+  'jul', 'avgust', 'septembar', 'oktobar', 'novembar', 'decembar'
+];
+
+String _dayLabel(DateTime d) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(d.year, d.month, d.day);
+  final diff = today.difference(day).inDays;
+  if (diff == 0) return 'Danas';
+  if (diff == 1) return 'Juče';
+  return '${d.day}. ${_monthNames[d.month - 1]}${d.year != now.year ? ' ${d.year}.' : ''}';
+}
+
 class HistoryScreen extends StatefulWidget {
-  const HistoryScreen({super.key});
+  const HistoryScreen({super.key, this.initialFilter = HistoryFilter.sve});
+  final HistoryFilter initialFilter;
 
   @override
   State<HistoryScreen> createState() => _HistoryScreenState();
@@ -1544,6 +1571,7 @@ class HistoryScreen extends StatefulWidget {
 
 class _HistoryScreenState extends State<HistoryScreen> {
   late Future<History> _data;
+  late HistoryFilter _filter = widget.initialFilter;
 
   @override
   void initState() {
@@ -1558,11 +1586,35 @@ class _HistoryScreenState extends State<HistoryScreen> {
     await _data;
   }
 
+  Future<void> _payPenalty(Penalty p) async {
+    await payPenalty(context, p);
+    _refresh();
+  }
+
+  Future<void> _paySession(Session s) async {
+    await payParking(context, s);
+    _refresh();
+  }
+
+  // sve stavke u jednu listu (datum + widget), po izabranom filteru
+  List<(DateTime, Widget)> _items(History h) {
+    final f = _filter;
+    return [
+      if (f == HistoryFilter.sve || f == HistoryFilter.parkiranja)
+        for (final s in h.sessions) (s.startedAt, _SessionItem(s, onPay: () => _paySession(s))),
+      if (f == HistoryFilter.sve || f == HistoryFilter.placanja)
+        for (final p in h.payments) (p.createdAt, _PaymentItem(p)),
+      if (f == HistoryFilter.sve || f == HistoryFilter.kazne)
+        for (final p in h.penalties) (p.createdAt, _PenaltyItem(p, onPay: () => _payPenalty(p))),
+      if (f == HistoryFilter.sve || f == HistoryFilter.pretplate)
+        for (final s in h.subscriptions) (s.startDate, _SubscriptionItem(s)),
+    ]..sort((a, b) => b.$1.compareTo(a.$1));
+  }
+
   @override
   Widget build(BuildContext context) {
-    final title = Theme.of(context).textTheme.titleMedium;
     return Scaffold(
-      appBar: AppBar(title: const Text('Istorija i kazne')),
+      appBar: AppBar(title: const Text('Istorija')),
       body: FutureBuilder(
         future: _data,
         builder: (context, snapshot) {
@@ -1571,91 +1623,321 @@ class _HistoryScreenState extends State<HistoryScreen> {
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
           final h = snapshot.data!;
-          // ukupno uspesno placeno
-          final total = h.payments.where((p) => p.success).fold(0.0, (sum, p) => sum + p.amount);
+
+          // zbir za tekuci mesec
+          final now = DateTime.now();
+          bool thisMonth(DateTime d) => d.year == now.year && d.month == now.month;
+          final spent = h.payments
+              .where((p) => p.success && thisMonth(p.createdAt))
+              .fold(0.0, (sum, p) => sum + p.amount);
+          final monthSessions = h.sessions.where((s) => thisMonth(s.startedAt)).toList();
+          final minutes = monthSessions
+              .where((s) => s.endedAt != null)
+              .fold(0, (sum, s) => sum + s.endedAt!.difference(s.startedAt).inMinutes);
           final unpaid = h.penalties.where((p) => p.status == PenaltyStatus.neplacena).length;
+
+          // grupisanje po danima
+          final items = _items(h);
+          final groups = <String, List<Widget>>{};
+          for (final (date, w) in items) {
+            groups.putIfAbsent(_dayLabel(date), () => []).add(w);
+          }
 
           return RefreshIndicator(
             onRefresh: _refresh,
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
               children: [
-                // KAZNE - prve, jer neplacenu kaznu treba platiti
-                Text('Kazne${unpaid > 0 ? ' · neplaćenih: $unpaid' : ''}', style: title),
-                if (h.penalties.isEmpty) const Text('Nemate kazni.'),
-                for (final p in h.penalties)
-                  Card(
-                    child: ListTile(
-                      leading: Icon(Icons.gavel,
-                          color: p.status == PenaltyStatus.neplacena ? Colors.red : Colors.grey),
-                      title: Text(p.typeLabel),
-                      subtitle: Text('${p.lotName} – mesto ${p.spotNumber} · '
-                          '${formatDate(p.createdAt)}\n'
-                          '${p.status.label}'
-                          '${p.reason != null ? ' – ${p.reason}' : ''}'),
-                      isThreeLine: true,
-                      trailing: p.status == PenaltyStatus.neplacena
-                          ? FilledButton(
-                              onPressed: () async {
-                                await payPenalty(context, p);
-                                _refresh();
-                              },
-                              child: Text('Plati ${formatDin(p.amount)}'))
-                          : Text(formatDin(p.amount),
-                              style: const TextStyle(fontWeight: FontWeight.bold)),
+                // mesecni pregled
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                      '${_monthNames[now.month - 1][0].toUpperCase()}'
+                                      '${_monthNames[now.month - 1].substring(1)} ${now.year}.',
+                                      style: const TextStyle(color: AppColors.textMuted, fontSize: 13)),
+                                  const Text('Potrošeno', style: TextStyle(fontWeight: FontWeight.w600)),
+                                ],
+                              ),
+                            ),
+                            Text(formatDin(spent),
+                                style: const TextStyle(
+                                    fontSize: 26, fontWeight: FontWeight.w800, color: AppColors.primaryDark)),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        Row(
+                          children: [
+                            _MiniStat('${monthSessions.length}', 'parkiranja'),
+                            const SizedBox(width: 8),
+                            _MiniStat(formatDuration(Duration(minutes: minutes)), 'ukupno'),
+                            const SizedBox(width: 8),
+                            _MiniStat('$unpaid', unpaid == 1 ? 'neplaćena kazna' : 'neplaćenih kazni',
+                                warn: unpaid > 0),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
-                const Divider(height: 32),
-                Text('Parkiranja (${h.sessions.length})', style: title),
-                if (h.sessions.isEmpty) const Text('Još niste parkirali.'),
-                for (final s in h.sessions)
-                  Card(
-                    child: ListTile(
-                      title: Text('${s.lotName} – mesto ${s.spotNumber}'),
-                      subtitle: Text('${formatDate(s.startedAt)} ${formatTime(s.startedAt)}'
-                          '${s.endedAt != null ? ' – ${formatTime(s.endedAt!)}' : ' – u toku'}'
-                          ' · ${s.plateNumber}\n'
-                          '${s.awaitingPayment ? 'Čeka plaćanje' : s.status.label}'
-                          '${s.coveredBySubscription ? ' · pokriveno pretplatom' : ''}'),
-                      isThreeLine: true,
-                      trailing: s.awaitingPayment
-                          ? FilledButton(
-                              onPressed: () async {
-                                await payParking(context, s);
-                                _refresh();
-                              },
-                              child: Text('Plati ${formatDin(s.amount ?? 0)}'))
-                          : Text(s.amount == null ? '' : formatDin(s.amount!),
-                              style: const TextStyle(fontWeight: FontWeight.bold)),
+                ),
+                const SizedBox(height: 10),
+
+                // filteri
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final f in HistoryFilter.values)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: Text(f.label),
+                            selected: f == _filter,
+                            showCheckmark: false,
+                            labelStyle: TextStyle(
+                              color: f == _filter ? Colors.white : AppColors.text,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            onSelected: (_) => setState(() => _filter = f),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+
+                if (items.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 48),
+                    child: Column(
+                      children: [
+                        Icon(Icons.history, size: 48, color: Color(0xFF94A3B8)),
+                        SizedBox(height: 12),
+                        Text('Ovde još nema ničega.', style: TextStyle(color: AppColors.textMuted)),
+                      ],
                     ),
                   ),
-                const Divider(height: 32),
-                Text('Plaćanja · ukupno plaćeno ${formatDin(total)}', style: title),
-                if (h.payments.isEmpty) const Text('Nema plaćanja.'),
-                for (final p in h.payments)
-                  ListTile(
-                    leading: Icon(p.success ? Icons.check_circle : Icons.cancel,
-                        color: p.success ? Colors.green : Colors.red),
-                    title: Text('${p.purpose} · ${formatDin(p.amount)}'),
-                    subtitle: Text('${formatDate(p.createdAt)} ${formatTime(p.createdAt)}'
-                        '${p.success ? '' : ' · ${p.failureReason ?? 'odbijeno'}'}'),
+
+                for (final entry in groups.entries) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
+                    child: Text(entry.key.toUpperCase(),
+                        style: const TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.inactive, letterSpacing: 0.6)),
                   ),
-                const Divider(height: 32),
-                Text('Pretplate', style: title),
-                if (h.subscriptions.isEmpty) const Text('Nemate pretplata.'),
-                for (final s in h.subscriptions)
-                  ListTile(
-                    leading: const Icon(Icons.card_membership),
-                    title: Text('${s.planName} · ${s.lotName}'),
-                    subtitle: Text('${formatDate(s.startDate)} – ${formatDate(s.endDate)} · '
-                        '${s.status.label}'),
-                    trailing: Text(formatDin(s.price)),
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < entry.value.length; i++) ...[
+                          if (i > 0) const Divider(indent: 16, endIndent: 16),
+                          entry.value[i],
+                        ],
+                      ],
+                    ),
                   ),
+                ],
               ],
             ),
           );
         },
       ),
+    );
+  }
+}
+
+class _MiniStat extends StatelessWidget {
+  const _MiniStat(this.value, this.label, {this.warn = false});
+  final String value;
+  final String label;
+  final bool warn;
+
+  @override
+  Widget build(BuildContext context) => Expanded(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: warn ? AppColors.reservedBg : AppColors.background,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(value,
+                  style: TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w700, color: warn ? AppColors.reserved : AppColors.text)),
+              Text(label,
+                  style: TextStyle(fontSize: 12, color: warn ? AppColors.reserved : AppColors.textMuted)),
+            ],
+          ),
+        ),
+      );
+}
+
+// jedan red u istoriji
+class _HistoryRow extends StatelessWidget {
+  const _HistoryRow({
+    required this.icon,
+    required this.iconColor,
+    required this.iconBg,
+    required this.title,
+    required this.subtitle,
+    this.amount,
+    this.amountColor = AppColors.text,
+    this.extra,
+  });
+  final IconData icon;
+  final Color iconColor;
+  final Color iconBg;
+  final String title;
+  final String subtitle;
+  final String? amount;
+  final Color amountColor;
+  final Widget? extra; // oznaka statusa ili dugme "Plati"
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        child: Row(
+          children: [
+            IconTile(icon, color: iconColor, background: iconBg, size: 40),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(subtitle, style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (amount != null)
+                  Text(amount!, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: amountColor)),
+                if (extra != null) ...[const SizedBox(height: 4), extra!],
+              ],
+            ),
+          ],
+        ),
+      );
+}
+
+Widget _smallPayButton(String label, VoidCallback onPressed, {Color color = AppColors.primary}) => FilledButton(
+      style: FilledButton.styleFrom(
+        backgroundColor: color,
+        minimumSize: const Size(0, 34),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+      ),
+      onPressed: onPressed,
+      child: Text(label),
+    );
+
+class _SessionItem extends StatelessWidget {
+  const _SessionItem(this.s, {required this.onPay});
+  final Session s;
+  final VoidCallback onPay;
+
+  @override
+  Widget build(BuildContext context) => _HistoryRow(
+        icon: Icons.local_parking,
+        iconColor: AppColors.primary,
+        iconBg: AppColors.primaryLight,
+        title: '${s.lotName} · ${s.spotNumber}',
+        subtitle: '${formatTime(s.startedAt)}'
+            '${s.endedAt != null ? ' – ${formatTime(s.endedAt!)}' : ' – u toku'} · ${s.plateNumber}'
+            '${s.startedByDevice ? ' · senzor' : ''}',
+        amount: s.coveredBySubscription
+            ? 'Pretplata'
+            : s.amount == null
+                ? null
+                : formatDin(s.amount!),
+        extra: s.awaitingPayment
+            ? _smallPayButton('Plati', onPay)
+            : s.endedAt == null
+                ? const StatusPill('U toku', color: AppColors.freeText, background: AppColors.freeBg)
+                : null,
+      );
+}
+
+class _PaymentItem extends StatelessWidget {
+  const _PaymentItem(this.p);
+  final Payment p;
+
+  @override
+  Widget build(BuildContext context) => _HistoryRow(
+        icon: p.success ? Icons.credit_card : Icons.credit_card_off,
+        iconColor: p.success ? AppColors.freeText : AppColors.occupiedText,
+        iconBg: p.success ? AppColors.freeBg : AppColors.occupiedBg,
+        title: 'Plaćanje: ${p.purpose.toLowerCase()}',
+        subtitle: p.success
+            ? '${formatTime(p.createdAt)} · kartica'
+            : '${formatTime(p.createdAt)} · ${p.failureReason ?? 'odbijeno'}',
+        amount: p.success ? '−${formatDin(p.amount)}' : formatDin(p.amount),
+        amountColor: p.success ? AppColors.text : AppColors.occupiedText,
+        extra: p.success
+            ? null
+            : const StatusPill('Neuspešno', color: AppColors.occupiedText, background: AppColors.occupiedBg),
+      );
+}
+
+class _PenaltyItem extends StatelessWidget {
+  const _PenaltyItem(this.p, {required this.onPay});
+  final Penalty p;
+  final VoidCallback onPay;
+
+  @override
+  Widget build(BuildContext context) {
+    final (Color fg, Color bg) = switch (p.status) {
+      PenaltyStatus.neplacena => (AppColors.reserved, AppColors.reservedBg),
+      PenaltyStatus.placena => (AppColors.freeText, AppColors.freeBg),
+      PenaltyStatus.ponistena => (AppColors.inactive, AppColors.inactiveBg),
+    };
+    return _HistoryRow(
+      icon: Icons.warning_amber,
+      iconColor: AppColors.reserved,
+      iconBg: AppColors.reservedBg,
+      title: 'Kazna: ${p.typeLabel.toLowerCase()}',
+      subtitle: '${p.lotName} · ${p.spotNumber}${p.reason != null ? '\n${p.reason}' : ''}',
+      amount: formatDin(p.amount),
+      extra: p.status == PenaltyStatus.neplacena
+          ? _smallPayButton('Plati', onPay, color: AppColors.reserved)
+          : StatusPill(p.status.label, color: fg, background: bg),
+    );
+  }
+}
+
+class _SubscriptionItem extends StatelessWidget {
+  const _SubscriptionItem(this.s);
+  final Subscription s;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = s.status == SubscriptionStatus.aktivna;
+    return _HistoryRow(
+      icon: Icons.card_membership,
+      iconColor: AppColors.primary,
+      iconBg: AppColors.primaryLight,
+      title: 'Pretplata: ${s.planName}',
+      subtitle: '${s.lotName} · ${formatDate(s.startDate)} – ${formatDate(s.endDate)}',
+      amount: formatDin(s.price),
+      extra: StatusPill(s.status.label,
+          color: active ? AppColors.freeText : AppColors.inactive,
+          background: active ? AppColors.freeBg : AppColors.inactiveBg),
     );
   }
 }

@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../api.dart';
 import '../auth.dart';
 import '../parking.dart';
+import '../theme.dart';
 import 'auth_screens.dart';
 import 'lots_screen.dart';
 import 'reservation_screens.dart';
@@ -109,7 +110,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
                   Card(
                     child: ListTile(
                       leading: Icon(Icons.card_membership,
-                          color: s.status == SubscriptionStatus.aktivna ? Colors.green : Colors.grey),
+                          color: s.status == SubscriptionStatus.aktivna ? AppColors.free : AppColors.inactive),
                       title: Text('${s.planName} · ${s.lotName}'),
                       subtitle: Text('${formatDate(s.startDate)} – ${formatDate(s.endDate)}'
                           ' · ${s.status.label}'),
@@ -127,7 +128,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
                       title: Text(p.name, style: const TextStyle(fontWeight: FontWeight.bold)),
                       subtitle: Text('${p.lotName} · ${p.durationDays} dana'),
                       trailing: activeLots.contains(p.lotId)
-                          ? const Text('već imate', style: TextStyle(color: Colors.grey))
+                          ? const Text('već imate', style: TextStyle(color: AppColors.inactive))
                           : FilledButton(
                               onPressed: () => _buy(p), child: Text('Kupi ${formatDin(p.price)}')),
                     ),
@@ -209,17 +210,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final title = Theme.of(context).textTheme.titleMedium;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Profil')),
+      appBar: AppBar(title: const Text('Lični podaci')),
       body: Form(
         key: _formKey,
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.person, size: 40),
-              title: Text(user.email),
-              subtitle: Text(user.role.label),
+            Card(
+              child: ListTile(
+                leading: const IconTile(Icons.mail_outline, size: 40),
+                title: Text(user.email, style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text(user.role.label),
+              ),
             ),
             const SizedBox(height: 8),
             TextFormField(
@@ -261,7 +263,10 @@ class _ProfileScreenState extends State<ProfileScreen> {
             ),
             const Divider(height: 48),
             OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(foregroundColor: Colors.red),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.occupiedText,
+                side: const BorderSide(color: Color(0xFFFCA5A5), width: 1.5),
+              ),
               icon: const Icon(Icons.delete_forever),
               label: const Text('Obriši nalog'),
               onPressed: _delete,
