@@ -491,13 +491,27 @@ class ParkingApi {
   // ADMIN
 
   // POST /api/lots - nova lokacija
-  Future<void> createLot(String name, String address, int capacity) =>
-      _api.post('/lots', {'name': name.trim(), 'address': address.trim(), 'capacity': capacity});
+  // latitude/longitude
+  Future<void> createLot(String name, String address, int capacity,
+          {double? latitude, double? longitude}) =>
+      _api.post('/lots', {
+        'name': name.trim(),
+        'address': address.trim(),
+        'capacity': capacity,
+        'latitude': latitude,
+        'longitude': longitude,
+      });
 
   // PUT /api/lots/{id} - izmena lokacije
-  Future<void> updateLot(int lotId, String name, String address, int capacity) =>
-      _api.put('/lots/$lotId',
-          {'name': name.trim(), 'address': address.trim(), 'capacity': capacity});
+  Future<void> updateLot(int lotId, String name, String address, int capacity,
+          {double? latitude, double? longitude}) =>
+      _api.put('/lots/$lotId', {
+        'name': name.trim(),
+        'address': address.trim(),
+        'capacity': capacity,
+        'latitude': latitude,
+        'longitude': longitude,
+      });
 
   // POST /api/lots/{id}/activate ili /deactivate
   Future<void> setLotActive(int lotId, bool active) =>

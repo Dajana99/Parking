@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../api.dart';
@@ -343,37 +345,11 @@ class _StaffLotsScreenState extends State<StaffLotsScreen> {
     await _lots;
   }
 
-  // nova lokacija ili izmena postojece
+  // nova lokacija ili izmena postojece - poseban ekran sa mapom
   Future<void> _editLot([Lot? lot]) async {
-    final name = TextEditingController(text: lot?.name);
-    final address = TextEditingController(text: lot?.address);
-    final capacity = TextEditingController(text: lot?.capacity.toString());
-    final saved = await showFormDialog(
-      context,
-      title: lot == null ? 'Nova lokacija' : 'Izmena lokacije',
-      fields: [
-        TextFormField(
-          controller: name,
-          decoration: const InputDecoration(labelText: 'Naziv'),
-          validator: (v) => _required(v, 'Naziv', max: 100),
-        ),
-        TextFormField(
-          controller: address,
-          decoration: const InputDecoration(labelText: 'Adresa'),
-          validator: (v) => _required(v, 'Adresa', max: 255),
-        ),
-        TextFormField(
-          controller: capacity,
-          decoration: const InputDecoration(labelText: 'Kapacitet (broj mesta)'),
-          keyboardType: TextInputType.number,
-          validator: (v) => _intInRange(v, 1, 5000),
-        ),
-      ],
-      onSave: () => lot == null
-          ? _api.createLot(name.text, address.text, int.parse(capacity.text))
-          : _api.updateLot(lot.id, name.text, address.text, int.parse(capacity.text)),
-    );
-    if (saved) _refresh();
+    final saved = await Navigator.push<bool>(
+        context, MaterialPageRoute(builder: (_) => LotFormScreen(lot: lot)));
+    if (saved == true) _refresh();
   }
 
   // aktiviranje / deaktiviranje lokacije
@@ -397,7 +373,7 @@ class _StaffLotsScreenState extends State<StaffLotsScreen> {
           ? FloatingActionButton.extended(
               onPressed: () => _editLot(),
               icon: const Icon(Icons.add),
-              label: const Text('Nova lokacija'),
+              label: const Text('Novi parking'),
             )
           : null,
       body: FutureBuilder(
@@ -520,6 +496,186 @@ class _CountChip extends StatelessWidget {
           ),
         ),
       );
+}
+
+// NOVI PARKING / IZMENA PARKINGA - naziv, adresa, kapacitet i lokacija na mapi
+
+class LotFormScreen extends StatefulWidget {
+  const LotFormScreen({super.key, this.lot});
+  final Lot? lot; // null = novi parking
+
+  @override
+  State<LotFormScreen> createState() => _LotFormScreenState();
+}
+
+class _LotFormScreenState extends State<LotFormScreen> {
+  final _formKey = GlobalKey<FormState>();
+  late final _name = TextEditingController(text: widget.lot?.name);
+  late final _address = TextEditingController(text: widget.lot?.address);
+  late final _capacity = TextEditingController(text: widget.lot?.capacity.toString());
+  // lokacija: postojeca (ako je backend vraca) ili nista dok admin ne klikne na mapu
+  late LatLng? _point = widget.lot?.latitude != null && widget.lot?.longitude != null
+      ? LatLng(widget.lot!.latitude!, widget.lot!.longitude!)
+      : null;
+  bool _saving = false;
+  String? _error;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _address.dispose();
+    _capacity.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (_saving || !_formKey.currentState!.validate()) return;
+    if (_point == null) {
+      setState(() => _error = 'Kliknite na mapu da označite gde se parking nalazi.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
+    final api = ParkingApi(context.read<ApiClient>());
+    final cap = int.parse(_capacity.text.trim());
+    try {
+      if (widget.lot == null) {
+        await api.createLot(_name.text, _address.text, cap,
+            latitude: _point!.latitude, longitude: _point!.longitude);
+      } else {
+        await api.updateLot(widget.lot!.id, _name.text, _address.text, cap,
+            latitude: _point!.latitude, longitude: _point!.longitude);
+      }
+      if (mounted) Navigator.pop(context, true);
+      return;
+    } on ApiException catch (e) {
+      setState(() => _error = e.message);
+    }
+    if (mounted) setState(() => _saving = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = _point;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.lot == null ? 'Novi parking' : 'Izmena parkinga')),
+      body: Form(
+        key: _formKey,
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+          children: [
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    TextFormField(
+                      controller: _name,
+                      decoration: const InputDecoration(labelText: 'Naziv', prefixIcon: Icon(Icons.local_parking)),
+                      validator: (v) => _required(v, 'Naziv', max: 100),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _address,
+                      decoration: const InputDecoration(labelText: 'Adresa', prefixIcon: Icon(Icons.place_outlined)),
+                      validator: (v) => _required(v, 'Adresa', max: 255),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: _capacity,
+                      decoration: const InputDecoration(
+                          labelText: 'Kapacitet (broj mesta)', prefixIcon: Icon(Icons.grid_view)),
+                      keyboardType: TextInputType.number,
+                      validator: (v) => _intInRange(v, 1, 5000),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Card(
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 260,
+                    child: Stack(
+                      children: [
+                        FlutterMap(
+                          options: MapOptions(
+                            initialCenter: p ?? (widget.lot != null ? lotPosition(widget.lot!) : kragujevac),
+                            initialZoom: 15,
+                            onTap: (_, point) => setState(() {
+                              _point = point;
+                              _error = null;
+                            }),
+                          ),
+                          children: [
+                            TileLayer(
+                              urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                              userAgentPackageName: 'com.smartpark.smartpark_app',
+                            ),
+                            if (p != null)
+                              MarkerLayer(markers: [
+                                Marker(
+                                  point: p,
+                                  width: 48,
+                                  height: 48,
+                                  alignment: Alignment.topCenter,
+                                  child: const Icon(Icons.location_on, color: AppColors.primaryDark, size: 48),
+                                ),
+                              ]),
+                          ],
+                        ),
+                        Positioned(
+                          left: 10,
+                          top: 10,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.95),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: const Text('Kliknite na mapu da postavite lokaciju',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.my_location),
+                    title: const Text('Koordinate'),
+                    trailing: Text(
+                      p == null ? 'nisu izabrane' : '${p.latitude.toStringAsFixed(5)}, ${p.longitude.toStringAsFixed(5)}',
+                      style: TextStyle(
+                          fontWeight: FontWeight.w600, color: p == null ? AppColors.textMuted : AppColors.text),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (_error != null)
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(color: AppColors.occupiedBg, borderRadius: BorderRadius.circular(12)),
+                child: Text(_error!, style: const TextStyle(color: AppColors.occupiedText)),
+              ),
+            FilledButton(
+              onPressed: _saving ? null : _save,
+              child: _saving
+                  ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                  : Text(widget.lot == null ? 'Sačuvaj parking' : 'Sačuvaj izmene'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 // UPRAVLJANJE LOKACIJOM
@@ -810,40 +966,99 @@ class _ManageLotScreenState extends State<ManageLotScreen> {
                         icon: const Icon(Icons.playlist_add),
                         label: const Text('Dodaj više mesta')),
                   ]),
-                  const Divider(height: 40),
+                  const SizedBox(height: 24),
                   Row(children: [
-                    Expanded(
-                        child: Text('Cenovnik', style: Theme.of(context).textTheme.titleMedium)),
+                    const Expanded(
+                        child: Text('Cenovnik', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700))),
                     FilledButton.icon(
+                      style: FilledButton.styleFrom(minimumSize: const Size(0, 40)),
                       onPressed: () => _newPriceList(current),
-                      icon: const Icon(Icons.price_change_outlined),
-                      label: const Text('Novi cenovnik'),
+                      icon: const Icon(Icons.price_change_outlined, size: 18),
+                      label: const Text('Nova verzija'),
                     ),
                   ]),
                   const SizedBox(height: 8),
                   if (prices.isEmpty)
-                    const Text('Lokacija još nema cenovnik – vozači ne mogu da rezervišu dok se ne doda.'),
-                  for (final p in prices)
-                    Card(
-                      child: ListTile(
-                        title: Text('${formatDin(p.pricePerHour)}/h, minimum ${formatDin(p.minCharge)}'),
-                        subtitle: Text('Kazne: prekoračenje ${formatDin(p.overstayFine)}, '
-                            'neiskorišćena rezervacija ${formatDin(p.noShowFine)}\n'
-                            'Važi od ${formatDate(p.validFrom)} ${formatTime(p.validFrom)}'),
-                        isThreeLine: true,
-                        trailing: Text(
-                          identical(p, current) ? 'važi' : (p.validFrom.isAfter(now) ? 'budući' : 'stari'),
-                          style: TextStyle(
-                              color: identical(p, current) ? AppColors.free : AppColors.inactive,
-                              fontWeight: FontWeight.bold),
-                        ),
-                      ),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration:
+                          BoxDecoration(color: AppColors.reservedBg, borderRadius: BorderRadius.circular(12)),
+                      child: const Text('Lokacija još nema cenovnik – vozači ne mogu da rezervišu dok se ne doda.',
+                          style: TextStyle(color: Color(0xFF9A3412))),
                     ),
+                  if (current != null) _PriceCard(current, label: 'Važeći cenovnik', highlight: true),
+                  for (final p in prices)
+                    if (!identical(p, current))
+                      _PriceCard(p, label: p.validFrom.isAfter(now) ? 'Budući' : 'Stari'),
                 ],
               ],
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+// jedna verzija cenovnika
+class _PriceCard extends StatelessWidget {
+  const _PriceCard(this.p, {required this.label, this.highlight = false});
+  final PriceList p;
+  final String label;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget row(String l, String v) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 5),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(l, style: const TextStyle(color: AppColors.textMuted)),
+              Text(v, style: const TextStyle(fontWeight: FontWeight.w700)),
+            ],
+          ),
+        );
+    return Card(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(18),
+        side: BorderSide(color: highlight ? AppColors.primary : AppColors.border, width: highlight ? 1.5 : 1),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+        child: highlight
+            ? Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: Text(label, style: const TextStyle(fontWeight: FontWeight.w700))),
+                      StatusPill('od ${formatDate(p.validFrom)}',
+                          color: AppColors.primaryDark, background: AppColors.primaryLight),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  row('Cena po satu', formatDin(p.pricePerHour)),
+                  row('Minimalna naplata', formatDin(p.minCharge)),
+                  row('Kazna za prekoračenje', formatDin(p.overstayFine)),
+                  row('Kazna za nedolazak', formatDin(p.noShowFine)),
+                ],
+              )
+            : Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('${formatDin(p.pricePerHour)}/h · min. ${formatDin(p.minCharge)}',
+                            style: const TextStyle(fontWeight: FontWeight.w600)),
+                        Text('Od ${formatDate(p.validFrom)} ${formatTime(p.validFrom)}',
+                            style: const TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                      ],
+                    ),
+                  ),
+                  StatusPill(label, color: AppColors.inactive, background: AppColors.inactiveBg),
+                ],
+              ),
       ),
     );
   }
@@ -1023,19 +1238,26 @@ class _ReservationsSearchScreenState extends State<ReservationsSearchScreen> {
                   child: ListView(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     children: [
-                      Text('Pronađeno: ${list.length}'),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text('Pronađeno: ${list.length}', style: const TextStyle(color: AppColors.textMuted)),
+                      ),
                       for (final r in list)
                         Card(
                           child: ListTile(
-                            title: Text('${r.lotName} – mesto ${r.spotNumber}',
-                                style: const TextStyle(fontWeight: FontWeight.bold)),
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                            leading: const IconTile(Icons.confirmation_number_outlined, size: 40),
+                            title: Text('${r.lotName} · ${r.spotNumber}',
+                                style: const TextStyle(fontWeight: FontWeight.w700)),
                             subtitle: Text(
                                 '${formatDate(r.startAt)} ${formatTime(r.startAt)} – '
-                                '${formatDate(r.endAt)} ${formatTime(r.endAt)}\n'
-                                'Tablice: ${r.plateNumber} · korisnik #${r.userId}'),
+                                '${formatDate(r.startAt) == formatDate(r.endAt) ? '' : '${formatDate(r.endAt)} '}'
+                                '${formatTime(r.endAt)}\n'
+                                '${r.plateNumber} · korisnik #${r.userId}'),
                             isThreeLine: true,
-                            trailing: Text(r.status.label,
-                                style: TextStyle(color: reservationStatusColor(r.status))),
+                            trailing: StatusPill(r.status.label,
+                                color: reservationStatusColor(r.status),
+                                background: reservationStatusColor(r.status).withValues(alpha: 0.12)),
                           ),
                         ),
                     ],
@@ -1465,12 +1687,12 @@ class _PlansScreenState extends State<PlansScreen> {
       builder: (context, snapshot) {
         final ready = snapshot.connectionState == ConnectionState.done && !snapshot.hasError;
         return Scaffold(
-          appBar: AppBar(title: const Text('Tipovi pretplata')),
+          appBar: AppBar(title: const Text('Pretplate')),
           floatingActionButton: ready
               ? FloatingActionButton.extended(
                   onPressed: () => _edit(snapshot.data!.$2),
                   icon: const Icon(Icons.add),
-                  label: const Text('Novi tip'),
+                  label: const Text('Novi tip pretplate'),
                 )
               : null,
           body: () {
@@ -1485,20 +1707,42 @@ class _PlansScreenState extends State<PlansScreen> {
               child: ListView(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 96),
                 children: [
+                  const Text('Tipovi pretplate u ponudi vozačima',
+                      style: TextStyle(color: AppColors.textMuted)),
+                  const SizedBox(height: 8),
                   for (final p in plans)
                     Card(
-                      color: p.active ? null : Colors.grey.shade200,
+                      color: p.active ? null : AppColors.inactiveBg,
                       child: ListTile(
-                        title: Text(p.name + (p.active ? '' : ' (nije u ponudi)'),
-                            style: const TextStyle(fontWeight: FontWeight.bold)),
-                        subtitle: Text('${p.lotName} · ${p.durationDays} dana · ${formatDin(p.price)}'),
-                        trailing: PopupMenuButton<String>(
+                        contentPadding: const EdgeInsets.fromLTRB(14, 8, 4, 8),
+                        leading: IconTile(Icons.card_membership,
+                            color: p.active ? AppColors.primary : AppColors.inactive,
+                            background: p.active ? AppColors.primaryLight : Colors.white),
+                        title: Row(
+                          children: [
+                            Flexible(
+                              child: Text(p.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                            ),
+                            if (!p.active) ...[
+                              const SizedBox(width: 8),
+                              const StatusPill('Nije u ponudi', color: AppColors.inactive, background: Colors.white),
+                            ],
+                          ],
+                        ),
+                        subtitle: Text('${p.lotName} · ${p.durationDays} dana'),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(formatDin(p.price), style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                            PopupMenuButton<String>(
                           onSelected: (v) => v == 'edit' ? _edit(lots, p) : _toggleActive(p),
                           itemBuilder: (_) => [
                             const PopupMenuItem(value: 'edit', child: Text('Izmeni')),
                             PopupMenuItem(
                                 value: 'toggle',
                                 child: Text(p.active ? 'Povuci iz ponude' : 'Vrati u ponudu')),
+                          ],
+                            ),
                           ],
                         ),
                       ),
@@ -1524,6 +1768,8 @@ class UsersScreen extends StatefulWidget {
 
 class _UsersScreenState extends State<UsersScreen> {
   late Future<List<User>> _users;
+  String _query = '';
+  UserRole? _role; // null = svi
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
 
@@ -1556,11 +1802,59 @@ class _UsersScreenState extends State<UsersScreen> {
     _refresh();
   }
 
+  // panel odozdo za izbor nove uloge
+  void _roleSheet(User u) {
+    var selected = u.role;
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: Colors.white,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: _Avatar(u),
+                  title: Text(u.name, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text(u.email),
+                ),
+                const SizedBox(height: 8),
+                const Text('Uloga', style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                const SizedBox(height: 6),
+                SegmentedButton<UserRole>(
+                  showSelectedIcon: false,
+                  segments: [for (final r in UserRole.values) ButtonSegment(value: r, label: Text(r.label))],
+                  selected: {selected},
+                  onSelectionChanged: (v) => setSheet(() => selected = v.first),
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: selected == u.role
+                      ? null
+                      : () {
+                          Navigator.pop(ctx);
+                          _changeRole(u, selected);
+                        },
+                  child: const Text('Sačuvaj promenu'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = context.read<AuthProvider>().user!;
     return Scaffold(
-      appBar: AppBar(title: const Text('Nalozi i uloge')),
+      appBar: AppBar(title: const Text('Korisnici i uloge')),
       body: FutureBuilder(
         future: _users,
         builder: (context, snapshot) {
@@ -1568,31 +1862,80 @@ class _UsersScreenState extends State<UsersScreen> {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
-          final list = snapshot.data!;
+          final all = snapshot.data!;
+          final q = _query.trim().toLowerCase();
+          final list = all
+              .where((u) => _role == null || u.role == _role)
+              .where((u) => q.isEmpty || u.name.toLowerCase().contains(q) || u.email.toLowerCase().contains(q))
+              .toList();
           return RefreshIndicator(
             onRefresh: _refresh,
             child: ListView(
-              padding: const EdgeInsets.all(16),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
               children: [
-                Text('Ukupno naloga: ${list.length}. Novi korisnici se registruju kao vozači.'),
-                const SizedBox(height: 8),
-                for (final u in list)
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.person_outline),
-                      title: Text(u.name + (u.id == me.id ? ' (vi)' : '')),
-                      subtitle: Text(u.email),
-                      // admin ne moze sam sebi da promeni ulogu
-                      trailing: u.id == me.id
-                          ? Text(u.role.label)
-                          : DropdownButton<UserRole>(
-                              value: u.role,
-                              items: [
-                                for (final r in UserRole.values)
-                                  DropdownMenuItem(value: r, child: Text(r.label)),
-                              ],
-                              onChanged: (r) => _changeRole(u, r!),
+                Text('Ukupno naloga: ${all.length}. Novi korisnici se registruju kao vozači.',
+                    style: const TextStyle(color: AppColors.textMuted)),
+                const SizedBox(height: 10),
+                TextField(
+                  onChanged: (v) => setState(() => _query = v),
+                  decoration: const InputDecoration(
+                    hintText: 'Pretraži po imenu ili e-mailu',
+                    prefixIcon: Icon(Icons.search),
+                    fillColor: Colors.white,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final r in <UserRole?>[null, ...UserRole.values])
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: ChoiceChip(
+                            label: Text(switch (r) {
+                              null => 'Svi',
+                              UserRole.vozac => 'Vozači',
+                              UserRole.operater => 'Operateri',
+                              UserRole.administrator => 'Admini',
+                            }),
+                            selected: r == _role,
+                            showCheckmark: false,
+                            labelStyle: TextStyle(
+                              color: r == _role ? Colors.white : AppColors.text,
+                              fontWeight: FontWeight.w600,
                             ),
+                            onSelected: (_) => setState(() => _role = r),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                if (list.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Text('Nema korisnika za ovu pretragu.',
+                        textAlign: TextAlign.center, style: TextStyle(color: AppColors.textMuted)),
+                  ),
+                if (list.isNotEmpty)
+                  Card(
+                    margin: EdgeInsets.zero,
+                    child: Column(
+                      children: [
+                        for (var i = 0; i < list.length; i++) ...[
+                          if (i > 0) const Divider(indent: 16, endIndent: 16),
+                          ListTile(
+                            leading: _Avatar(list[i]),
+                            title: Text(list[i].name + (list[i].id == me.id ? ' (vi)' : ''),
+                                style: const TextStyle(fontWeight: FontWeight.w600)),
+                            subtitle: Text(list[i].email),
+                            trailing: _RolePill(list[i].role),
+                            // admin ne moze sam sebi da promeni ulogu
+                            onTap: list[i].id == me.id ? null : () => _roleSheet(list[i]),
+                          ),
+                        ],
+                      ],
                     ),
                   ),
               ],
@@ -1600,6 +1943,41 @@ class _UsersScreenState extends State<UsersScreen> {
           );
         },
       ),
+    );
+  }
+}
+
+// boje uloga
+(Color, Color) _roleColors(UserRole r) => switch (r) {
+      UserRole.vozac => (AppColors.primaryDark, AppColors.primaryLight),
+      UserRole.operater => (AppColors.freeText, AppColors.freeBg),
+      UserRole.administrator => (const Color(0xFF7E22CE), const Color(0xFFF3E8FF)),
+    };
+
+class _RolePill extends StatelessWidget {
+  const _RolePill(this.role);
+  final UserRole role;
+
+  @override
+  Widget build(BuildContext context) {
+    final (fg, bg) = _roleColors(role);
+    return StatusPill(role.label, color: fg, background: bg);
+  }
+}
+
+class _Avatar extends StatelessWidget {
+  const _Avatar(this.user);
+  final User user;
+
+  @override
+  Widget build(BuildContext context) {
+    final (fg, bg) = _roleColors(user.role);
+    final initials = user.name.trim().split(RegExp(r'\s+')).where((p) => p.isNotEmpty).take(2)
+        .map((p) => p[0].toUpperCase()).join();
+    return CircleAvatar(
+      backgroundColor: bg,
+      child: Text(initials.isEmpty ? '?' : initials,
+          style: TextStyle(color: fg, fontWeight: FontWeight.w700, fontSize: 14)),
     );
   }
 }
