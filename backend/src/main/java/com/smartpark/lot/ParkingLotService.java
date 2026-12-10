@@ -4,11 +4,14 @@ import com.smartpark.common.exception.ConflictException;
 import com.smartpark.common.exception.NotFoundException;
 import com.smartpark.lot.dto.LotRequest;
 import com.smartpark.lot.dto.LotResponse;
+import com.smartpark.pricing.PriceList;
+import com.smartpark.pricing.PriceListRepository;
 import com.smartpark.reservation.ReservationRepository;
 import com.smartpark.reservation.ReservationStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumMap;
@@ -16,22 +19,28 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-/** FR-06 (administracija lokacija) i FR-07 (pregled sa brojem slobodnih mesta). */
+/**
+ * FR-06 (administracija lokacija) i FR-07 (pregled sa brojem slobodnih mesta).
+ * Odgovor sadrzi i koordinate i trenutnu cenu po satu, za prikaz lokacija na mapi.
+ */
 @Service
 public class ParkingLotService {
 
     private final ParkingLotRepository lotRepository;
     private final ParkingSpotRepository spotRepository;
     private final ReservationRepository reservationRepository;
+    private final PriceListRepository priceListRepository;
     private final Clock clock;
 
     public ParkingLotService(ParkingLotRepository lotRepository,
                              ParkingSpotRepository spotRepository,
                              ReservationRepository reservationRepository,
+                             PriceListRepository priceListRepository,
                              Clock clock) {
         this.lotRepository = lotRepository;
         this.spotRepository = spotRepository;
         this.reservationRepository = reservationRepository;
+        this.priceListRepository = priceListRepository;
         this.clock = clock;
     }
 
@@ -49,8 +58,12 @@ public class ParkingLotService {
             Long count = (Long) row[2];
             counts.computeIfAbsent(lotId, k -> new EnumMap<>(SpotStatus.class)).put(status, count);
         }
+        Map<Long, BigDecimal> prices = new HashMap<>();
+        for (PriceList p : priceListRepository.findAllValidAt(clock.instant())) {
+            prices.put(p.getLot().getId(), p.getPricePerHour());
+        }
         return lots.stream()
-                .map(lot -> toResponse(lot, counts.getOrDefault(lot.getId(), Map.of())))
+                .map(lot -> toResponse(lot, counts.getOrDefault(lot.getId(), Map.of()), prices.get(lot.getId())))
                 .toList();
     }
 
@@ -61,7 +74,7 @@ public class ParkingLotService {
         for (ParkingSpot s : spotRepository.findByLotIdOrderBySpotNumberAsc(lotId)) {
             byStatus.merge(s.getStatus(), 1L, Long::sum);
         }
-        return toResponse(lot, byStatus);
+        return toResponse(lot, byStatus, currentPricePerHour(lotId));
     }
 
     @Transactional
@@ -70,8 +83,10 @@ public class ParkingLotService {
         lot.setName(req.name().trim());
         lot.setAddress(req.address().trim());
         lot.setCapacity(req.capacity());
+        lot.setLatitude(req.latitude());
+        lot.setLongitude(req.longitude());
         lot.setActive(true);
-        return toResponse(lotRepository.save(lot), Map.of());
+        return toResponse(lotRepository.save(lot), Map.of(), null);
     }
 
     @Transactional
@@ -85,6 +100,11 @@ public class ParkingLotService {
         lot.setName(req.name().trim());
         lot.setAddress(req.address().trim());
         lot.setCapacity(req.capacity());
+        // klijent bez mape ne salje koordinate - tada ostaju postojece
+        if (req.latitude() != null) {
+            lot.setLatitude(req.latitude());
+            lot.setLongitude(req.longitude());
+        }
         return get(lot.getId());
     }
 
@@ -109,13 +129,21 @@ public class ParkingLotService {
                 .orElseThrow(() -> new NotFoundException("Lokacija " + lotId + " ne postoji"));
     }
 
-    private LotResponse toResponse(ParkingLot lot, Map<SpotStatus, Long> byStatus) {
+    private BigDecimal currentPricePerHour(Long lotId) {
+        return priceListRepository
+                .findFirstByLotIdAndValidFromLessThanEqualOrderByValidFromDesc(lotId, clock.instant())
+                .map(PriceList::getPricePerHour)
+                .orElse(null);
+    }
+
+    private LotResponse toResponse(ParkingLot lot, Map<SpotStatus, Long> byStatus, BigDecimal pricePerHour) {
         long free = byStatus.getOrDefault(SpotStatus.SLOBODNO, 0L);
         long reserved = byStatus.getOrDefault(SpotStatus.REZERVISANO, 0L);
         long occupied = byStatus.getOrDefault(SpotStatus.ZAUZETO, 0L);
         long outOfService = byStatus.getOrDefault(SpotStatus.VAN_UPOTREBE, 0L);
         return new LotResponse(lot.getId(), lot.getName(), lot.getAddress(), lot.getCapacity(),
                 lot.isActive(), free + reserved + occupied + outOfService,
-                free, reserved, occupied, outOfService);
+                free, reserved, occupied, outOfService,
+                lot.getLatitude(), lot.getLongitude(), pricePerHour);
     }
 }
