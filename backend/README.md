@@ -58,6 +58,20 @@ Greške imaju oblik `{"status", "error", "message", "path", "fieldErrors"?}`.
 
 Uloge: `VOZAC`, `OPERATER`, `ADMINISTRATOR`. Registracija uvek pravi vozača; ostale uloge dodeljuje administrator (FR-05).
 
+## Lokacije i mapa (FR-06, FR-07)
+
+| Metoda | Putanja | Ko | Telo | Odgovor |
+|---|---|---|---|---|
+| GET | `/api/lots` | svi prijavljeni | – | aktivne lokacije (admin: `?includeInactive=true`) |
+| GET | `/api/lots/{id}` | svi prijavljeni | – | jedna lokacija |
+| POST | `/api/lots` | admin | `{"name","address","capacity","latitude"?,"longitude"?}` | 201; 400 neispravne koordinate |
+| PUT | `/api/lots/{id}` | admin | isto kao POST | 200; bez koordinata ostaju postojeće |
+
+Svaka lokacija u odgovoru ima i polja za mapu:
+`latitude`, `longitude` (WGS84, `null` dok admin ne označi lokaciju na mapi) i
+`pricePerHour` iz trenutno važećeg cenovnika (`null` ako cenovnik još ne postoji).
+Koordinate se šalju zajedno: širina od -90 do 90, dužina od -180 do 180 (migracija `V4__koordinate_lokacija.sql`).
+
 ## Parkiranje i plaćanje (FR-13, FR-14, FR-16, FR-17, FR-18)
 
 Tok jednog parkiranja:
