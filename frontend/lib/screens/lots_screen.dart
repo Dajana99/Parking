@@ -14,9 +14,11 @@ import 'reservation_screens.dart';
 // centar Kragujevca
 const kragujevac = LatLng(44.0128, 20.9114);
 
+// koliko parkinga se nudi u pretrazi
+const _suggestionCount = 6;
+
 // pozicija parkinga na mapi
-// PRIVREMENO: dok backend ne vraca latitude/longitude, parking se crta
-// pored centra grada (pomeraj zavisi od id-ja, da se pinovi ne preklapaju)
+// backend vraca latitude/longitude
 LatLng lotPosition(Lot lot) {
   if (lot.latitude != null && lot.longitude != null) {
     return LatLng(lot.latitude!, lot.longitude!);
@@ -42,11 +44,21 @@ class _MapScreenState extends State<MapScreen> {
   Object? _error;
   Lot? _selected;
   String _query = '';
+  final _searchCtrl = TextEditingController();
+  final _searchFocus = FocusNode(); // dok je pretraga u fokusu, ispod nje su ponudjeni parkinzi
 
   @override
   void initState() {
     super.initState();
+    _searchFocus.addListener(() => setState(() {}));
     _fetch();
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _searchFocus.dispose();
+    super.dispose();
   }
 
   // ucitava parkinge
@@ -66,8 +78,19 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   void _select(Lot lot) {
+    _searchFocus.unfocus();
     setState(() => _selected = lot);
     _map.move(lotPosition(lot), 15.5);
+  }
+
+  // predlozi ispod pretrage
+  // bez teksta - parkinzi najblizi centru grada
+  // sa tekstom - parkinzi ciji naziv ili adresa odgovaraju pretrazi
+  List<Lot> _suggestions(List<Lot> matching) {
+    const distance = Distance();
+    final sorted = [...matching]
+      ..sort((a, b) => distance(kragujevac, lotPosition(a)).compareTo(distance(kragujevac, lotPosition(b))));
+    return sorted.take(_suggestionCount).toList();
   }
 
   bool _matches(Lot lot) {
@@ -100,7 +123,10 @@ class _MapScreenState extends State<MapScreen> {
                 options: MapOptions(
                   initialCenter: kragujevac,
                   initialZoom: 14.5,
-                  onTap: (_, __) => setState(() => _selected = null),
+                  onTap: (_, __) {
+                    _searchFocus.unfocus();
+                    setState(() => _selected = null);
+                  },
                 ),
                 children: [
                   TileLayer(
@@ -112,9 +138,9 @@ class _MapScreenState extends State<MapScreen> {
                       for (final lot in lots)
                         Marker(
                           point: lotPosition(lot),
-                          width: 96,
-                          height: 54,
-                          alignment: Alignment.topCenter, // vrh pina je iznad tacke
+                          width: 64,
+                          height: 72,
+                          alignment: Alignment.topCenter, // donji kraj stapica je na samoj lokaciji
                           child: GestureDetector(
                             onTap: () => _select(lot),
                             child: _LotPin(lot, selected: _selected?.id == lot.id),
@@ -145,13 +171,30 @@ class _MapScreenState extends State<MapScreen> {
                         shadowColor: Colors.black26,
                         borderRadius: BorderRadius.circular(16),
                         child: TextField(
+                          controller: _searchCtrl,
+                          focusNode: _searchFocus,
+                          textInputAction: TextInputAction.search,
                           onChanged: (v) => setState(() {
                             _query = v;
                             _selected = null;
                           }),
+                          onSubmitted: (_) {
+                            final found = _suggestions(lots);
+                            if (found.isNotEmpty) _select(found.first);
+                          },
                           decoration: InputDecoration(
                             hintText: 'Pretraži parking ili adresu',
                             prefixIcon: const Icon(Icons.search, color: AppColors.primary),
+                            suffixIcon: _query.isEmpty
+                                ? null
+                                : IconButton(
+                                    tooltip: 'Obriši pretragu',
+                                    icon: const Icon(Icons.close),
+                                    onPressed: () => setState(() {
+                                      _searchCtrl.clear();
+                                      _query = '';
+                                    }),
+                                  ),
                             fillColor: Colors.white,
                             border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
@@ -160,6 +203,16 @@ class _MapScreenState extends State<MapScreen> {
                           ),
                         ),
                       ),
+                      // TextFieldTapRegion: klik na predlog se racuna kao klik u pretragu,
+                      // pa se lista ne zatvori pre nego sto se parking izabere
+                      if (_searchFocus.hasFocus)
+                        TextFieldTapRegion(
+                          child: _SuggestionList(
+                            title: _query.trim().isEmpty ? 'Predloženi parkinzi' : 'Rezultati pretrage',
+                            lots: _suggestions(lots),
+                            onSelect: _select,
+                          ),
+                        ),
                     ],
                   ),
                 ),
@@ -179,7 +232,7 @@ class _MapScreenState extends State<MapScreen> {
                 ),
               ),
 
-              if (lots.isEmpty)
+              if (lots.isEmpty && !_searchFocus.hasFocus)
                 const Positioned(
                   left: 16,
                   right: 16,
@@ -211,7 +264,8 @@ class _MapScreenState extends State<MapScreen> {
   }
 }
 
-// pin na mapi "P" + broj slobodnih mesta
+// pin na mapi u obliku crvenog pina: krug sa slovom P na stapicu,
+// znacka u uglu pokazuje broj slobodnih mesta (sivi pin = parking je pun)
 class _LotPin extends StatelessWidget {
   const _LotPin(this.lot, {required this.selected});
   final Lot lot;
@@ -223,45 +277,137 @@ class _LotPin extends StatelessWidget {
     final color = full
         ? AppColors.inactive
         : selected
-            ? AppColors.primaryDark
-            : AppColors.primary;
+            ? AppColors.occupiedText
+            : AppColors.occupied;
+    final size = selected ? 40.0 : 34.0;
     return Column(
-      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.end,
       children: [
+        Stack(
+          clipBehavior: Clip.none,
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              width: size,
+              height: size,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: color,
+                shape: BoxShape.circle,
+                border: Border.all(color: Colors.white, width: 3),
+                boxShadow: [
+                  if (selected) BoxShadow(color: color.withValues(alpha: 0.35), spreadRadius: 6),
+                  const BoxShadow(color: Colors.black26, blurRadius: 6, offset: Offset(0, 3)),
+                ],
+              ),
+              child: Text('P',
+                  style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: selected ? 18 : 15)),
+            ),
+            Positioned(
+              right: -12,
+              top: -6,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(color: color, width: 1.5),
+                ),
+                child: Text(full ? 'Puno' : '${lot.freeSpots}',
+                    style: TextStyle(color: color, fontSize: 11, fontWeight: FontWeight.w800)),
+              ),
+            ),
+          ],
+        ),
+        // stapic pina
         Container(
-          padding: const EdgeInsets.fromLTRB(5, 5, 11, 5),
+          width: 4,
+          height: 16,
           decoration: BoxDecoration(
             color: color,
-            borderRadius: BorderRadius.circular(999),
-            boxShadow: [
-              if (selected) BoxShadow(color: AppColors.primary.withValues(alpha: 0.3), spreadRadius: 5),
-              const BoxShadow(color: Colors.black26, blurRadius: 8, offset: Offset(0, 3)),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 24,
-                height: 24,
-                alignment: Alignment.center,
-                decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-                child: Text('P', style: TextStyle(color: color, fontWeight: FontWeight.w800, fontSize: 13)),
-              ),
-              const SizedBox(width: 6),
-              Text(full ? 'Puno' : '${lot.freeSpots}',
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 14)),
-            ],
+            borderRadius: const BorderRadius.vertical(bottom: Radius.circular(2)),
           ),
         ),
-        Transform.translate(
-          offset: const Offset(0, -5),
-          child: Transform.rotate(
-            angle: 0.785398, // 45 stepeni - "repic" pina
-            child: Container(width: 10, height: 10, color: color),
+        // senka na zemlji, tacno na lokaciji parkinga
+        Container(
+          width: 12,
+          height: 4,
+          decoration: const BoxDecoration(
+            color: Colors.black26,
+            borderRadius: BorderRadius.all(Radius.elliptical(6, 2)),
           ),
         ),
       ],
+    );
+  }
+}
+
+// lista ponudjenih parkinga ispod pretrage
+// klikom se bira parking i otvara karticu za rezervaciju
+class _SuggestionList extends StatelessWidget {
+  const _SuggestionList({required this.title, required this.lots, required this.onSelect});
+  final String title;
+  final List<Lot> lots;
+  final ValueChanged<Lot> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Material(
+        elevation: 6,
+        shadowColor: Colors.black26,
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.5),
+          child: lots.isEmpty
+              ? const Padding(
+                  padding: EdgeInsets.all(16),
+                  child: Text('Nema parkinga za ovu pretragu.', textAlign: TextAlign.center),
+                )
+              : ListView(
+                  shrinkWrap: true,
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 4),
+                      child: Text(title,
+                          style: const TextStyle(
+                              color: AppColors.textMuted, fontSize: 13, fontWeight: FontWeight.w600)),
+                    ),
+                    for (final lot in lots)
+                      ListTile(
+                        dense: true,
+                        leading: CircleAvatar(
+                          radius: 16,
+                          backgroundColor: lot.freeSpots == 0 ? AppColors.inactive : AppColors.occupied,
+                          child: const Text('P',
+                              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w900)),
+                        ),
+                        title: Text(lot.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                        subtitle: Text(lot.address),
+                        trailing: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            Text(lot.freeSpots == 0 ? 'Puno' : '${lot.freeSpots} slobodno',
+                                style: TextStyle(
+                                    color: lot.freeSpots == 0 ? AppColors.inactive : AppColors.freeText,
+                                    fontWeight: FontWeight.w600,
+                                    fontSize: 12)),
+                            if (lot.pricePerHour != null)
+                              Text('${formatDin(lot.pricePerHour!)}/h',
+                                  style: const TextStyle(color: AppColors.textMuted, fontSize: 12)),
+                          ],
+                        ),
+                        onTap: () => onSelect(lot),
+                      ),
+                  ],
+                ),
+        ),
+      ),
     );
   }
 }
