@@ -72,6 +72,12 @@ Svaka lokacija u odgovoru ima i polja za mapu:
 `pricePerHour` iz trenutno važećeg cenovnika (`null` ako cenovnik još ne postoji).
 Koordinate se šalju zajedno: širina od -90 do 90, dužina od -180 do 180 (migracija `V4__koordinate_lokacija.sql`).
 
+Migracija `V5__parking_lokacije_kragujevac.sql` pri prvom pokretanju upisuje 10 parking lokacija u centru
+Kragujevca i okolini (Centar, Velika pijaca, FIN, Klinički centar, Plaza, Autobuska stanica, Stadion Čika Dača,
+Šumarice, Sajmište, Aerodrom): koordinate za mapu, parking mesta u redovima po 10 (A1–A10, B1–B10, ...),
+cenovnik od 50 do 120 din/h i mesečnu pretplatu. Koordinate su približne; admin ih pomera klikom na mapu.
+Lokacija sa istim nazivom koja već postoji se ne dira.
+
 ## Parkiranje i plaćanje (FR-13, FR-14, FR-16, FR-17, FR-18)
 
 Tok jednog parkiranja:
