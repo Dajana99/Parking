@@ -94,6 +94,13 @@ class _ProfileHubScreenState extends State<ProfileHubScreen> {
   void initState() {
     super.initState();
     _driverInfo = _fetch();
+    paymentsChanged.addListener(_load); // posle svakog uspesnog placanja
+  }
+
+  @override
+  void dispose() {
+    paymentsChanged.removeListener(_load);
+    super.dispose();
   }
 
   Future<(Subscription?, List<Penalty>)>? _fetch() {
@@ -108,7 +115,9 @@ class _ProfileHubScreenState extends State<ProfileHubScreen> {
     }();
   }
 
-  void _load() => setState(() => _driverInfo = _fetch());
+  void _load() {
+    if (mounted) setState(() => _driverInfo = _fetch());
+  }
 
   // otvori stranicu, a posle povratka osvezi podatke
   Future<void> _open(Widget screen) async {
@@ -132,7 +141,13 @@ class _ProfileHubScreenState extends State<ProfileHubScreen> {
         builder: (context, snapshot) {
           final info = snapshot.data;
           final unpaid = info?.$2 ?? const <Penalty>[];
-          return ListView(
+          return RefreshIndicator(
+            onRefresh: () async {
+              _load();
+              await _driverInfo;
+            },
+            child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
             children: [
               // ko je prijavljen
@@ -226,6 +241,7 @@ class _ProfileHubScreenState extends State<ProfileHubScreen> {
                 ),
               ),
             ],
+            ),
           );
         },
       ),

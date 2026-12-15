@@ -1466,6 +1466,7 @@ Future<bool> payDialog(
 
   if (result == null) return false;
   final (success, message) = result;
+  if (success) paymentsChanged.value++; // ostali ekrani se osvezavaju
   messenger.showSnackBar(SnackBar(
     backgroundColor: success ? AppColors.free : AppColors.occupiedText,
     content: Text(message),

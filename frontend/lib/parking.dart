@@ -1,9 +1,13 @@
+import 'package:flutter/foundation.dart';
 import 'api.dart';
 import 'auth.dart';
 
 // MODELI
 
 // Parking lokacija sa brojem mesta po statusu
+// Javlja ekranima da je nesto placeno (parkiranje, kazna, pretplata)
+final paymentsChanged = ValueNotifier<int>(0);
+
 class Lot {
   final int id;
   final String name;
