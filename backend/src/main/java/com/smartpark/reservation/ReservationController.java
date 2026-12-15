@@ -2,6 +2,7 @@ package com.smartpark.reservation;
 
 import com.smartpark.common.security.CurrentUserService;
 import com.smartpark.reservation.dto.CreateReservationRequest;
+import com.smartpark.reservation.dto.ExtendReservationRequest;
 import com.smartpark.reservation.dto.ReservationResponse;
 import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -38,6 +39,13 @@ public class ReservationController {
     @PreAuthorize("hasRole('VOZAC')")
     public ReservationResponse cancel(@PathVariable Long id) {
         return reservationService.cancel(id, currentUser.currentUserId());
+    }
+
+    /** Produzenje parkiranja koje je u toku: {"endAt": novi kraj}. */
+    @PostMapping("/{id}/extend")
+    @PreAuthorize("hasRole('VOZAC')")
+    public ReservationResponse extend(@PathVariable Long id, @Valid @RequestBody ExtendReservationRequest req) {
+        return reservationService.extend(id, currentUser.currentUserId(), req.endAt().toInstant());
     }
 
     /** Vozac vidi samo svoje rezervacije. */
