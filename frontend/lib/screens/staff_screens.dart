@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
@@ -519,6 +522,8 @@ class _LotFormScreenState extends State<LotFormScreen> {
       : null;
   bool _saving = false;
   String? _error;
+  bool _findingAddress = false;
+  int _lookup = 0; // redni broj trazenja - vazi samo odgovor na poslednji klik
 
   @override
   void dispose() {
@@ -526,6 +531,42 @@ class _LotFormScreenState extends State<LotFormScreen> {
     _address.dispose();
     _capacity.dispose();
     super.dispose();
+  }
+
+  // klik na mapu: postavi pin i popuni adresu preko OpenStreetMap servisa
+  void _pick(LatLng point) {
+    setState(() {
+      _point = point;
+      _error = null;
+    });
+    _findAddress(point);
+  }
+
+  Future<void> _findAddress(LatLng p) async {
+    final id = ++_lookup;
+    setState(() => _findingAddress = true);
+    try {
+      final uri = Uri.https('nominatim.openstreetmap.org', '/reverse', {
+        'format': 'jsonv2',
+        'lat': p.latitude.toStringAsFixed(6),
+        'lon': p.longitude.toStringAsFixed(6),
+        'zoom': '18',
+        'accept-language': 'sr-Latn', // latinica
+      });
+      final res = await http.get(uri,
+          headers: kIsWeb ? const {} : const {'User-Agent': 'SmartPark/1.0 (studentski projekat)'});
+      if (id != _lookup || !mounted || res.statusCode != 200) return;
+      final a = (jsonDecode(utf8.decode(res.bodyBytes))['address'] ?? const <String, dynamic>{}) as Map<String, dynamic>;
+      final street = a['road'] ?? a['pedestrian'] ?? a['footway'] ?? a['square'] ?? a['neighbourhood'] ?? a['suburb'];
+      if (street != null) {
+        final number = a['house_number'];
+        _address.text = number == null ? '$street' : '$street $number';
+      }
+    } catch (_) {
+      // bez interneta ili servis ne odgovara - adresa se upisuje rucno
+    } finally {
+      if (id == _lookup && mounted) setState(() => _findingAddress = false);
+    }
   }
 
   Future<void> _save() async {
@@ -579,7 +620,17 @@ class _LotFormScreenState extends State<LotFormScreen> {
                     const SizedBox(height: 12),
                     TextFormField(
                       controller: _address,
-                      decoration: const InputDecoration(labelText: 'Adresa', prefixIcon: Icon(Icons.place_outlined)),
+                      decoration: InputDecoration(
+                        labelText: 'Adresa',
+                        helperText: 'Popunjava se sama posle klika na mapu; može se i izmeniti.',
+                        prefixIcon: const Icon(Icons.place_outlined),
+                        suffixIcon: _findingAddress
+                            ? const Padding(
+                                padding: EdgeInsets.all(14),
+                                child: SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2)),
+                              )
+                            : null,
+                      ),
                       validator: (v) => _required(v, 'Adresa', max: 255),
                     ),
                     const SizedBox(height: 12),
@@ -607,10 +658,7 @@ class _LotFormScreenState extends State<LotFormScreen> {
                           options: MapOptions(
                             initialCenter: p ?? (widget.lot != null ? lotPosition(widget.lot!) : kragujevac),
                             initialZoom: 15,
-                            onTap: (_, point) => setState(() {
-                              _point = point;
-                              _error = null;
-                            }),
+                            onTap: (_, point) => _pick(point),
                           ),
                           children: [
                             TileLayer(
@@ -638,7 +686,7 @@ class _LotFormScreenState extends State<LotFormScreen> {
                               color: Colors.white.withValues(alpha: 0.95),
                               borderRadius: BorderRadius.circular(10),
                             ),
-                            child: const Text('Kliknite na mapu da postavite lokaciju',
+                            child: const Text('Kliknite na mapu – adresa se popunjava sama',
                                 style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
                           ),
                         ),
@@ -807,14 +855,12 @@ class _ManageLotScreenState extends State<ManageLotScreen> {
     if (saved) _refresh();
   }
 
-  // klik na mesto - panel odozdo sa stanjem i akcijama
+  // klik na mesto - popup sa stanjem i akcijama
   void _spotActions(Spot spot) {
     final out = spot.status == SpotStatus.vanUpotrebe;
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: Colors.white,
-      builder: (ctx) => SafeArea(
+    showCenteredPopup(
+      context,
+      (ctx) => SafeArea(
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
           child: Column(
@@ -1802,14 +1848,12 @@ class _UsersScreenState extends State<UsersScreen> {
     _refresh();
   }
 
-  // panel odozdo za izbor nove uloge
+  // popup za izbor nove uloge
   void _roleSheet(User u) {
     var selected = u.role;
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: Colors.white,
-      builder: (ctx) => StatefulBuilder(
+    showCenteredPopup(
+      context,
+      (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) => SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),

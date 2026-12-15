@@ -1330,26 +1330,15 @@ Future<bool> payDialog(
   var decline = false;
   var paying = false;
 
-  final wide = MediaQuery.sizeOf(context).width >= 600;
+  // prozor za placanje je uvek na sredini ekrana
 
   Widget content(BuildContext ctx, StateSetter setState) => SingleChildScrollView(
         child: Padding(
-          padding: EdgeInsets.fromLTRB(16, wide ? 20 : 12, 16, 16),
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (!wide) ...[
-                Center(
-                  child: Container(
-                    width: 40,
-                    height: 4,
-                    decoration:
-                        BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(2)),
-                  ),
-                ),
-                const SizedBox(height: 14),
-              ],
               Text(title, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
               const SizedBox(height: 12),
 
@@ -1461,25 +1450,19 @@ Future<bool> payDialog(
         ),
       );
 
-  final result = wide
-      ? await showDialog<(bool, String)>(
-          context: context,
-          builder: (ctx) => Dialog(
-            backgroundColor: AppColors.background,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 460),
-              child: StatefulBuilder(builder: content),
-            ),
-          ),
-        )
-      : await showModalBottomSheet<(bool, String)>(
-          context: context,
-          isScrollControlled: true,
-          backgroundColor: AppColors.background,
-          shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(28))),
-          builder: (ctx) => SafeArea(child: StatefulBuilder(builder: content)),
-        );
+  final result = await showDialog<(bool, String)>(
+    context: context,
+    builder: (ctx) => Dialog(
+      backgroundColor: AppColors.background,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(28)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 460),
+        child: StatefulBuilder(builder: content),
+      ),
+    ),
+  );
 
   if (result == null) return false;
   final (success, message) = result;

@@ -192,3 +192,18 @@ class IconTile extends StatelessWidget {
         child: Icon(icon, color: color, size: size * 0.5),
       );
 }
+
+// Popup na sredini ekrana (umesto panela odozdo) - isti izgled na telefonu i na racunaru
+Future<T?> showCenteredPopup<T>(BuildContext context, WidgetBuilder builder) => showDialog<T>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Padding(padding: const EdgeInsets.only(top: 20), child: builder(ctx)),
+        ),
+      ),
+    );
