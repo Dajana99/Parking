@@ -370,6 +370,11 @@ class ParkingApi {
     return Reservation.fromJson(json);
   }
 
+  // POST /api/reservations/{id}/extend - produzenje parkiranja koje je u toku (salje se novi kraj)
+  Future<Reservation> extendReservation(int reservationId, DateTime newEnd) async =>
+      Reservation.fromJson(await _api.post(
+          '/reservations/$reservationId/extend', {'endAt': newEnd.toUtc().toIso8601String()}));
+
   // GET /api/reservations/my - rezervacije vozaca
   Future<List<Reservation>> myReservations() async {
     final list = await _api.get('/reservations/my') as List;
