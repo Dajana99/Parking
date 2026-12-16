@@ -50,7 +50,7 @@ class ReservationServiceTest {
     void setUp() {
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         service = new ReservationService(reservationRepository, spotRepository, priceListService,
-                events, clock, 15, 24, 30);
+                events, clock, 15, 24, 30, 10);
 
         ParkingLot lot = new ParkingLot();
         lot.setId(1L);
@@ -221,6 +221,95 @@ class ReservationServiceTest {
 
         assertThatThrownBy(() -> service.cancel(100L, DRIVER))
                 .isInstanceOf(InvalidStateTransitionException.class);
+    }
+
+    // ---------------------------------------------------------------- extend
+
+    /** Parkiranje u toku: pocelo pre sat vremena, rezervacija se zavrsava za "endIn" (moze i negativno). */
+    private Reservation parked(Duration endIn) {
+        Reservation r = existing(DRIVER, ReservationStatus.POTVRDJENA, ReservationStatus.AKTIVNA);
+        r.setStartAt(NOW.minus(Duration.ofHours(1)));
+        r.setEndAt(NOW.plus(endIn));
+        when(reservationRepository.findById(100L)).thenReturn(Optional.of(r));
+        when(reservationRepository.existsOngoingParking(100L)).thenReturn(true);
+        return r;
+    }
+
+    @Test
+    void extendMovesEndAndChecksOnlyAddedPeriod() {
+        Reservation r = parked(Duration.ofMinutes(20));
+        Instant oldEnd = r.getEndAt();
+        Instant newEnd = oldEnd.plus(Duration.ofMinutes(30));
+        when(spotRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(spot));
+        when(reservationRepository.countOverlapping(5L, ReservationStatus.BLOCKING, oldEnd, newEnd)).thenReturn(0L);
+
+        ReservationResponse res = service.extend(100L, DRIVER, newEnd);
+
+        assertThat(res.endAt()).isEqualTo(newEnd);
+        assertThat(res.status()).isEqualTo(ReservationStatus.AKTIVNA);
+        verify(reservationRepository).saveAndFlush(r);
+    }
+
+    @Test
+    void extendRejectsPeriodReservedBySomeoneElse() {
+        Reservation r = parked(Duration.ofMinutes(20));
+        Instant oldEnd = r.getEndAt();
+        when(spotRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(spot));
+        when(reservationRepository.countOverlapping(eq(5L), any(), any(), any())).thenReturn(1L);
+
+        assertThatThrownBy(() -> service.extend(100L, DRIVER, oldEnd.plus(Duration.ofHours(1))))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("vec rezervisano");
+        assertThat(r.getEndAt()).isEqualTo(oldEnd);
+        verify(reservationRepository, never()).saveAndFlush(any());
+    }
+
+    @Test
+    void extendRejectsSomeoneElsesParking() {
+        Reservation r = existing(99L, ReservationStatus.POTVRDJENA, ReservationStatus.AKTIVNA);
+        when(reservationRepository.findById(100L)).thenReturn(Optional.of(r));
+
+        assertThatThrownBy(() -> service.extend(100L, DRIVER, r.getEndAt().plus(Duration.ofHours(1))))
+                .isInstanceOf(ForbiddenException.class);
+    }
+
+    @Test
+    void extendRejectsParkingThatHasNotStartedOrIsAlreadyOver() {
+        Reservation confirmed = existing(DRIVER, ReservationStatus.POTVRDJENA);
+        when(reservationRepository.findById(100L)).thenReturn(Optional.of(confirmed));
+        assertThatThrownBy(() -> service.extend(100L, DRIVER, confirmed.getEndAt().plus(Duration.ofHours(1))))
+                .isInstanceOf(ConflictException.class);
+
+        // vozilo je izaslo, ceka se placanje: rezervacija je i dalje AKTIVNA
+        Reservation unpaid = existing(DRIVER, ReservationStatus.POTVRDJENA, ReservationStatus.AKTIVNA);
+        when(reservationRepository.findById(100L)).thenReturn(Optional.of(unpaid));
+        when(reservationRepository.existsOngoingParking(100L)).thenReturn(false);
+        assertThatThrownBy(() -> service.extend(100L, DRIVER, unpaid.getEndAt().plus(Duration.ofHours(1))))
+                .isInstanceOf(ConflictException.class);
+    }
+
+    @Test
+    void extendIsPossibleOnlyWithinOverstayTolerance() {
+        Reservation r = parked(Duration.ofMinutes(-10));
+        when(spotRepository.findByIdForUpdate(5L)).thenReturn(Optional.of(spot));
+        service.extend(100L, DRIVER, NOW.plus(Duration.ofMinutes(20)));
+        assertThat(r.getEndAt()).isEqualTo(NOW.plus(Duration.ofMinutes(20)));
+
+        r.setEndAt(NOW.minus(Duration.ofMinutes(11)));
+        assertThatThrownBy(() -> service.extend(100L, DRIVER, NOW.plus(Duration.ofMinutes(20))))
+                .isInstanceOf(ConflictException.class)
+                .hasMessageContaining("istekla");
+    }
+
+    @Test
+    void extendRejectsEarlierEndAndTooLongReservation() {
+        Reservation r = parked(Duration.ofMinutes(20));
+
+        assertThatThrownBy(() -> service.extend(100L, DRIVER, r.getEndAt()))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.extend(100L, DRIVER, NOW.plus(Duration.ofHours(24))))
+                .isInstanceOf(BadRequestException.class);
+        verifyNoInteractions(spotRepository);
     }
 
     // ---------------------------------------------------------------- expiry

@@ -61,6 +61,16 @@ public interface ReservationRepository extends JpaRepository<Reservation, Long>,
             """)
     List<Reservation> findUpcomingOnFreeSpots(@Param("now") Instant now, @Param("until") Instant until);
 
+    /**
+     * Da li je vozilo jos na mestu. Samo stanje AKTIVNA nije dovoljno: rezervacija ostaje AKTIVNA
+     * i posle izlaska vozila, dok se ceka placanje.
+     */
+    @Query("""
+            select case when count(s) > 0 then true else false end from ParkingSession s
+            where s.reservation.id = :reservationId and s.endedAt is null
+            """)
+    boolean existsOngoingParking(@Param("reservationId") Long reservationId);
+
     boolean existsBySpotIdAndStatusIn(Long spotId, Collection<ReservationStatus> statuses);
 
     @Query("""

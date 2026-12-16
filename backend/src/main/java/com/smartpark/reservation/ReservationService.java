@@ -26,7 +26,7 @@ import java.util.List;
 
 /**
  * Rezervacije: FR-09 (rezervacija bez preklapanja), FR-10 (otkazivanje),
- * FR-11 (isticanje), FR-12 (validacija prelaza stanja).
+ * FR-11 (isticanje), FR-12 (validacija prelaza stanja) i produzenje parkiranja koje je u toku.
  */
 @Service
 public class ReservationService {
@@ -41,6 +41,7 @@ public class ReservationService {
     private final Duration grace;
     private final Duration maxDuration;
     private final Duration maxAhead;
+    private final Duration overstayTolerance;
 
     public ReservationService(ReservationRepository reservationRepository,
                               ParkingSpotRepository spotRepository,
@@ -49,7 +50,8 @@ public class ReservationService {
                               Clock clock,
                               @Value("${smartpark.reservation.grace-minutes:15}") long graceMinutes,
                               @Value("${smartpark.reservation.max-duration-hours:24}") long maxDurationHours,
-                              @Value("${smartpark.reservation.max-days-ahead:30}") long maxDaysAhead) {
+                              @Value("${smartpark.reservation.max-days-ahead:30}") long maxDaysAhead,
+                              @Value("${smartpark.penalty.overstay-tolerance-minutes:10}") long overstayToleranceMinutes) {
         this.reservationRepository = reservationRepository;
         this.spotRepository = spotRepository;
         this.priceListService = priceListService;
@@ -58,6 +60,7 @@ public class ReservationService {
         this.grace = Duration.ofMinutes(graceMinutes);
         this.maxDuration = Duration.ofHours(maxDurationHours);
         this.maxAhead = Duration.ofDays(maxDaysAhead);
+        this.overstayTolerance = Duration.ofMinutes(overstayToleranceMinutes);
     }
 
     // ------------------------------------------------------------------ FR-09
@@ -122,6 +125,56 @@ public class ReservationService {
         }
         r.transitionTo(ReservationStatus.OTKAZANA); // AKTIVNA/ZAVRSENA -> 409
         syncSpot(r);
+        return ReservationResponse.from(r);
+    }
+
+    // ------------------------------------------------------------------ produzenje parkiranja
+
+    /**
+     * Pomera kraj rezervacije dok je vozilo na mestu. Cena se ne racuna ovde: naplacuje se stvarno
+     * trajanje pri zavrsetku parkiranja, a kazna za prekoracenje se racuna od novog kraja.
+     */
+    @Transactional
+    public ReservationResponse extend(Long reservationId, Long userId, Instant newEnd) {
+        Reservation r = getEntity(reservationId);
+        if (!userId.equals(r.getUserId())) {
+            throw new ForbiddenException("Mozete produziti samo sopstveno parkiranje");
+        }
+        if (r.getStatus() != ReservationStatus.AKTIVNA
+                || !reservationRepository.existsOngoingParking(reservationId)) {
+            throw new ConflictException("Moze se produziti samo parkiranje koje je u toku");
+        }
+        Instant now = clock.instant();
+        Instant currentEnd = r.getEndAt();
+        // Posle tolerancije je kazna vec zasluzena, pa produzenje ne sme da je ponisti.
+        if (now.isAfter(currentEnd.plus(overstayTolerance))) {
+            throw new ConflictException("Rezervacija je istekla, pa parkiranje vise ne moze da se produzi");
+        }
+        if (!newEnd.isAfter(currentEnd) || !newEnd.isAfter(now)) {
+            throw new BadRequestException("Novi kraj mora biti posle sadasnjeg kraja rezervacije");
+        }
+        if (Duration.between(r.getStartAt(), newEnd).compareTo(maxDuration) > 0) {
+            throw new BadRequestException("Rezervacija moze trajati najvise " + maxDuration.toHours() + " sati");
+        }
+
+        // Isto zakljucavanje kao u create: niko ne moze da rezervise mesto dok traje provera.
+        Long spotId = r.getSpot().getId();
+        spotRepository.findByIdForUpdate(spotId)
+                .orElseThrow(() -> new NotFoundException("Mesto " + spotId + " ne postoji"));
+        // Proverava se samo dodatni period [sadasnji kraj, novi kraj), pa se ne broji sama ova rezervacija.
+        long overlapping = reservationRepository.countOverlapping(
+                spotId, ReservationStatus.BLOCKING, currentEnd, newEnd);
+        if (overlapping > 0) {
+            throw new ConflictException("Mesto je vec rezervisano u produzenom periodu");
+        }
+
+        r.setEndAt(newEnd);
+        try {
+            reservationRepository.saveAndFlush(r);
+        } catch (DataIntegrityViolationException e) {
+            // Rezervna zastita: EXCLUDE ogranicenje u bazi (reservations_no_overlap)
+            throw new ConflictException("Mesto je vec rezervisano u produzenom periodu");
+        }
         return ReservationResponse.from(r);
     }
 

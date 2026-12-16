@@ -100,6 +100,21 @@ Tok jednog parkiranja:
 | POST | `/api/payments` | vozač | `{"sessionId", "simulateDecline"?}` | 201, `status` je `USPESNO` ili `NEUSPESNO`; 409 ako je plaćeno ili parkiranje traje |
 | GET | `/api/payments/my` | vozač | – | moja plaćanja |
 
+### Produženje parkiranja
+
+| Metoda | Putanja | Ko | Telo | Odgovor |
+|---|---|---|---|---|
+| POST | `/api/reservations/{id}/extend` | vozač | `{"endAt"}` – novi kraj | 200 rezervacija sa novim `endAt`; 400; 403 tuđa rezervacija; 409 |
+
+`{id}` je ID rezervacije (u sesiji polje `reservationId`), a `endAt` je nov krajnji trenutak, ne broj minuta:
+sadašnji kraj (`reservedUntil`) + 30 min, 1 h ili 2 h.
+
+- 400 – novi kraj nije posle sadašnjeg ili bi cela rezervacija trajala duže od 24 h;
+- 409 – mesto je u produženom periodu već rezervisano, parkiranje nije u toku, ili je od kraja
+  rezervacije prošlo više od tolerancije za prekoračenje (10 min), pa kazna ne može da se izbegne.
+
+Produženje se ne plaća posebno: pri završetku se naplaćuje stvarno trajanje parkiranja.
+
 Obračun (FR-16): naplaćuje se svaki započeti minut po ceni iz cenovnika koji je važio na
 početku parkiranja, a najmanje `min_charge`. Ako je iznos 0, parkiranje se zatvara odmah.
 
