@@ -4,7 +4,6 @@
 -- Koristi 10 parkinga u Kragujevcu iz migracije V5 (sa koordinatama, mestima, cenovnikom i pretplatom),
 -- a dodaje samo demo naloge, rezervacije, parkiranja, placanja, kazne i pretplate.
 -- Svaki put prvo obrise stare demo podatke, pa ih ubaci ponovo (moze da se pokrene vise puta).
--- Vremena su racunata od trenutka pokretanja, zato je najbolje pokrenuti je 10-30 min pre demonstracije.
 --
 -- Pokretanje (PowerShell, iz foldera Parking, baza i backend moraju bar jednom da se pokrenu,
 -- da Flyway napravi tabele i V5 lokacije):
@@ -14,14 +13,15 @@
 -- Svi demo nalozi imaju lozinku: demo1234
 
 SET client_encoding = 'UTF8';
+SET TIME ZONE 'Europe/Belgrade';
 
 DO $$
 DECLARE
     -- BCrypt hes lozinke "demo1234"
     pw CONSTANT TEXT := '$2a$10$mpCADcMtAmTrXteMNQo1Du7YS1iEvU7hg9xTjFMZkerK2.CgqFu1G';
 
-    t TIMESTAMPTZ := date_trunc('minute', now());   -- "sada"
-    d TIMESTAMPTZ := date_trunc('day', now());      -- danas u 00:00
+    d TIMESTAMPTZ := greatest(TIMESTAMPTZ '2026-12-19 00:00', date_trunc('day', now()));
+    t TIMESTAMPTZ := greatest(date_trunc('minute', now()), d + interval '8 hours');
 
     r_vozac BIGINT; r_operater BIGINT; r_admin BIGINT;
     u_admin BIGINT; u_operater BIGINT; u_vesna BIGINT; u_petar BIGINT; u_jelena BIGINT; u_marko BIGINT;
@@ -129,10 +129,10 @@ BEGIN
     -- ------------------------------------------------------------ Petar: istorija
     -- pretplata za Parking FIN, kupljena pre 10 dana
     INSERT INTO subscriptions (user_id, plan_id, start_date, end_date, status, created_at)
-    VALUES (u_petar, p_fin, t - interval '10 days', t + interval '20 days', 'AKTIVNA', t - interval '10 days')
+    VALUES (u_petar, p_fin, d - interval '10 days', d + interval '20 days', 'AKTIVNA', d - interval '10 days' + interval '9 hours')
         RETURNING subscription_id INTO sub_petar;
     INSERT INTO payments (subscription_id, amount, status, created_at)
-    SELECT sub_petar, price, 'USPESNO', t - interval '10 days' FROM subscription_plans WHERE plan_id = p_fin;
+    SELECT sub_petar, price, 'USPESNO', d - interval '10 days' + interval '9 hours' FROM subscription_plans WHERE plan_id = p_fin;
 
     -- 1) Parking Centar A3, pre 3 dana: prvo odbijena kartica, pa uspesno placanje (95 min x 120 din/h = 190 din)
     INSERT INTO reservations (user_id, spot_id, plate_number, start_at, end_at, status, created_at)
@@ -204,7 +204,7 @@ BEGIN
     -- ------------------------------------------------------------ Jelena: parkirana je upravo sada (mesto ZAUZETO)
     INSERT INTO reservations (user_id, spot_id, plate_number, start_at, end_at, status, created_at)
     VALUES (u_jelena, (SELECT spot_id FROM parking_spots WHERE lot_id = l_centar AND spot_number = 'A1'), 'KG-456-CD',
-            t - interval '1 hour', t + interval '3 hours', 'AKTIVNA', t - interval '2 hours')
+            t - interval '1 hour', t + interval '6 hours', 'AKTIVNA', t - interval '2 hours')
         RETURNING reservation_id INTO res;
     INSERT INTO parking_sessions (reservation_id, started_at, status) VALUES (res, t - interval '55 minutes', 'AKTIVNA');
     UPDATE parking_spots SET status = 'ZAUZETO' WHERE lot_id = l_centar AND spot_number = 'A1';
@@ -212,12 +212,12 @@ BEGIN
     -- Jelena: rezervacija za sutra (operater je vidi u pretrazi)
     INSERT INTO reservations (user_id, spot_id, plate_number, start_at, end_at, status, created_at)
     VALUES (u_jelena, (SELECT spot_id FROM parking_spots WHERE lot_id = l_fin AND spot_number = 'A1'), 'KG-456-CD',
-            d + interval '1 day' + interval '8 hours', d + interval '1 day' + interval '16 hours', 'POTVRDJENA', t);
+            d + interval '1 day' + interval '8 hours', d + interval '1 day' + interval '16 hours', 'POTVRDJENA', now());
 
     -- Marko: parkiran na Plazi (mesto ZAUZETO)
     INSERT INTO reservations (user_id, spot_id, plate_number, start_at, end_at, status, created_at)
     VALUES (u_marko, (SELECT spot_id FROM parking_spots WHERE lot_id = l_plaza AND spot_number = 'A1'), 'KG-789-EF',
-            t - interval '2 hours', t + interval '1 day', 'AKTIVNA', t - interval '1 day')
+            t - interval '2 hours', t + interval '20 hours', 'AKTIVNA', t - interval '1 day')
         RETURNING reservation_id INTO res;
     INSERT INTO parking_sessions (reservation_id, started_at, status) VALUES (res, t - interval '2 hours', 'AKTIVNA');
     UPDATE parking_spots SET status = 'ZAUZETO' WHERE lot_id = l_plaza AND spot_number = 'A1';
@@ -225,7 +225,7 @@ BEGIN
     -- Vesna: jedna rezervacija za prekosutra, da u demou pokazemo otkazivanje
     INSERT INTO reservations (user_id, spot_id, plate_number, start_at, end_at, status, created_at)
     VALUES (u_vesna, (SELECT spot_id FROM parking_spots WHERE lot_id = l_centar AND spot_number = 'A9'), 'KG-555-VV',
-            d + interval '2 days' + interval '10 hours', d + interval '2 days' + interval '12 hours', 'POTVRDJENA', t);
+            d + interval '2 days' + interval '10 hours', d + interval '2 days' + interval '12 hours', 'POTVRDJENA', now());
 
     RAISE NOTICE 'Demo podaci su ubaceni. Nalozi: admin@demo.rs, operater@demo.rs, vesna@demo.rs, petar@demo.rs, jelena@demo.rs, marko@demo.rs (lozinka demo1234)';
     RAISE NOTICE 'Sakriveno parkinga bez koordinata: %', hidden;
