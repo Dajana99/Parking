@@ -1,9 +1,8 @@
-# SmartPark - PostgreSQL baza i backend. Vrednosti se citaju iz .env u ovom folderu.
+# SmartPark - PostgreSQL baza, MQTT broker, backend i simulator senzora. Vrednosti se citaju iz .env u ovom folderu.
 #
-#   docker compose up -d                      samo baza (backend se pokrece iz IDE-a ili mvn spring-boot:run)
-#   docker compose --profile app up -d --build   baza + backend na http://localhost:8080
-#
-# Mosquitto (MQTT) i IoT simulator se dodaju u IoT fazi (spec. 7).
+#   docker compose up -d                      baza i MQTT broker (backend se pokrece iz IDE-a ili mvn spring-boot:run)
+#   docker compose --profile app up -d --build   isto + backend na http://localhost:8080
+#   docker compose --profile sim up --build simulator   simulator senzora (backend mora da radi)
 services:
   db:
     image: postgres:16-alpine
@@ -23,6 +22,16 @@ services:
       timeout: 3s
       retries: 10
 
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: smartpark-mosquitto
+    restart: unless-stopped
+    ports:
+      # samo sa ovog racunara - broker jos nema lozinke (faza C)
+      - "127.0.0.1:1883:1883"
+    volumes:
+      - ../iot/mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+
   backend:
     profiles: ["app"]
     build: .
@@ -33,11 +42,30 @@ services:
       # u Compose mrezi baza je dostupna pod imenom servisa, na unutrasnjem portu
       DB_HOST: db
       DB_PORT: 5432
+      MQTT_BROKER_URL: tcp://mosquitto:1883
     ports:
       - "8080:8080"
     depends_on:
       db:
         condition: service_healthy
+      mosquitto:
+        condition: service_started
+
+  # Radi i kad je backend pokrenut iz IDE-a: do njega dolazi preko porta 8080 na racunaru.
+  simulator:
+    profiles: ["sim"]
+    build: ../iot/simulator
+    container_name: smartpark-simulator
+    environment:
+      SIM_API_URL: http://host.docker.internal:8080
+      SIM_MQTT_HOST: mosquitto
+      SIM_EMAIL: ${SIM_EMAIL:-operater@demo.rs}
+      SIM_PASSWORD: ${SIM_PASSWORD:-demo1234}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - mosquitto
+    command: ["auto"]
 
 volumes:
   smartpark-db-data:

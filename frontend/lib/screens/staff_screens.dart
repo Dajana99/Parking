@@ -19,6 +19,9 @@ import 'reservation_screens.dart';
 // admin: true  -> upravlja lokacijama, mestima i cenovnicimaa
 // admin: false -> operater - stavlja mesta van upotrebe i vraca ih u upotrebu
 
+// stanje mesta menjaju rezervacije i senzori, pa se ekrani sami osvezavaju
+const _refreshInterval = Duration(seconds: 5);
+
 // PREGLED ZA OPERATERA - brojevi za sve parkinge, popunjenost i sta ceka operatera
 
 class OperatorDashboardScreen extends StatefulWidget {
@@ -31,7 +34,6 @@ class OperatorDashboardScreen extends StatefulWidget {
 class _OperatorDashboardScreenState extends State<OperatorDashboardScreen> {
   (List<Lot>, int, int)? _data; // parkinzi, neuspela placanja, neplacene kazne
   Object? _error;
-  DateTime? _updatedAt;
   Timer? _timer;
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
@@ -40,8 +42,7 @@ class _OperatorDashboardScreenState extends State<OperatorDashboardScreen> {
   void initState() {
     super.initState();
     _fetch();
-    // stanje mesta se menja (rezervacije, kasnije senzori) - osvezi na 30 s
-    _timer = Timer.periodic(const Duration(seconds: 30), (_) => _fetch());
+    _timer = Timer.periodic(_refreshInterval, (_) => _fetch());
   }
 
   @override
@@ -59,7 +60,6 @@ class _OperatorDashboardScreenState extends State<OperatorDashboardScreen> {
       setState(() {
         _data = (lots, failed.length, penalties.length);
         _error = null;
-        _updatedAt = DateTime.now();
       });
     } catch (e) {
       if (mounted) setState(() => _error = e);
@@ -73,19 +73,9 @@ class _OperatorDashboardScreenState extends State<OperatorDashboardScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Pregled parkinga'),
-            Text(
-              _updatedAt == null ? 'Danas, ${now.day}.${now.month}.' : 'Ažurirano u ${formatTime(_updatedAt!)}',
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400, color: AppColors.textMuted),
-            ),
-          ],
-        ),
+        title: const Text('Pregled parkinga'),
         actions: const [
           Padding(
             padding: EdgeInsets.only(right: 16),
@@ -330,6 +320,7 @@ class StaffLotsScreen extends StatefulWidget {
 
 class _StaffLotsScreenState extends State<StaffLotsScreen> {
   late Future<List<Lot>> _lots;
+  Timer? _timer;
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
 
@@ -337,9 +328,31 @@ class _StaffLotsScreenState extends State<StaffLotsScreen> {
   void initState() {
     super.initState();
     _lots = _load();
+    _timer = Timer.periodic(_refreshInterval, (_) => _poll());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
   }
 
   Future<List<Lot>> _load() => _api.lots(includeInactive: widget.admin);
+
+  // osvezavanje u pozadini
+  Future<void> _poll() async {
+    final before = _lots;
+    try {
+      final fresh = await _load();
+      // ako je u medjuvremenu krenulo drugo osvezavanje, ovaj odgovor je zastareo
+      if (!mounted || !identical(before, _lots)) return;
+      setState(() {
+        _lots = Future.value(fresh);
+      });
+    } catch (_) {
+      // ostaje poslednje poznato stanje, sledeci pokusaj je za par sekundi
+    }
+  }
 
   Future<void> _refresh() async {
     setState(() {
@@ -382,7 +395,7 @@ class _StaffLotsScreenState extends State<StaffLotsScreen> {
       body: FutureBuilder(
         future: _lots,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
@@ -739,6 +752,7 @@ class ManageLotScreen extends StatefulWidget {
 
 class _ManageLotScreenState extends State<ManageLotScreen> {
   late Future<(List<Spot>, List<PriceList>)> _data;
+  Timer? _timer;
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
 
@@ -746,6 +760,13 @@ class _ManageLotScreenState extends State<ManageLotScreen> {
   void initState() {
     super.initState();
     _data = _load();
+    _timer = Timer.periodic(_refreshInterval, (_) => _poll());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
   }
 
   // mesta i za admina sve verzije cenvnika
@@ -753,6 +774,21 @@ class _ManageLotScreenState extends State<ManageLotScreen> {
     final spots = await _api.spots(widget.lot.id);
     final prices = widget.admin ? await _api.priceHistory(widget.lot.id) : <PriceList>[];
     return (spots, prices);
+  }
+
+  // osvezavanje u pozadini
+  Future<void> _poll() async {
+    final before = _data;
+    try {
+      final fresh = await _load();
+      // ako je u medjuvremenu krenulo drugo osvezavanje, ovaj odgovor je zastareo
+      if (!mounted || !identical(before, _data)) return;
+      setState(() {
+        _data = Future.value(fresh);
+      });
+    } catch (_) {
+      // ostaje poslednje poznato stanje, sledeci pokusaj je za par sekundi
+    }
   }
 
   Future<void> _refresh() async {
@@ -948,7 +984,7 @@ class _ManageLotScreenState extends State<ManageLotScreen> {
       body: FutureBuilder(
         future: _data,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);

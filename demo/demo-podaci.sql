@@ -77,6 +77,10 @@ BEGIN
     -- demo buduci cenovnik za Parking Centar (140 din/h)
     DELETE FROM price_lists WHERE lot_id = l_centar AND valid_from > now() AND price_per_hour = 140;
     DELETE FROM price_lists WHERE lot_id IN (SELECT * FROM demo_lots);
+    -- IoT (V6): uredjaji i njihova ocitavanja na demo lokacijama
+    DELETE FROM alerts WHERE lot_id IN (SELECT * FROM demo_lots);
+    DELETE FROM sensor_readings WHERE lot_id IN (SELECT * FROM demo_lots);
+    DELETE FROM devices WHERE lot_id IN (SELECT * FROM demo_lots);
     DELETE FROM parking_spots WHERE lot_id IN (SELECT * FROM demo_lots);
     DELETE FROM parking_lots WHERE lot_id IN (SELECT * FROM demo_lots);
     DELETE FROM users WHERE user_id IN (SELECT * FROM demo_users);
@@ -114,6 +118,11 @@ BEGIN
     VALUES ('Parking Bolnica (u izgradnji)', 'Zmaj Jovina 30', 10, FALSE, 44.00860, 20.92900)
         RETURNING lot_id INTO l_bolnica;
     INSERT INTO parking_spots (lot_id, spot_number) SELECT l_bolnica, 'A' || g FROM generate_series(1, 10) g;
+    -- senzori i brojac za tu lokaciju, isto kao sto V6 pravi za postojece
+    INSERT INTO devices (device_code, type, lot_id, spot_id)
+    SELECT 'senzor-' || spot_id, 'SENZOR_MESTA', lot_id, spot_id FROM parking_spots WHERE lot_id = l_bolnica;
+    INSERT INTO devices (device_code, type, lot_id, counter_code)
+    VALUES ('brojac-' || l_bolnica, 'BROJAC', l_bolnica, 'ulaz-1');
 
     -- buduci cenovnik: admin vidi oznaku "Budući", a vozaci i dalje placaju 120 din/h
     INSERT INTO price_lists (lot_id, price_per_hour, min_charge, overstay_fine, no_show_fine, valid_from)
