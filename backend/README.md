@@ -9,7 +9,7 @@ Java 21, Spring Boot 3.5, Maven, PostgreSQL + Flyway, Spring Security + JWT.
        cp .env.example .env
        openssl rand -base64 48      # rezultat nalepi u JWT_SECRET
 
-2. Podigni bazu (potreban Docker Desktop):
+2. Podigni bazu i MQTT broker (potreban Docker Desktop):
 
        docker compose up -d
 
@@ -17,7 +17,7 @@ Java 21, Spring Boot 3.5, Maven, PostgreSQL + Flyway, Spring Security + JWT.
 
        mvn spring-boot:run
 
-   Ili sve u Docker-u (baza + backend):
+   Ili sve u Docker-u (baza, broker i backend):
 
        docker compose --profile app up -d --build
 
@@ -26,6 +26,21 @@ Java 21, Spring Boot 3.5, Maven, PostgreSQL + Flyway, Spring Security + JWT.
 
 Aplikacija se podiže na http://localhost:8080, a Swagger UI je na
 http://localhost:8080/swagger-ui.html. Flyway sam pravi tabele pri prvom pokretanju.
+
+## IoT simulator (F3)
+
+Simulator (`iot/simulator`) glumi senzore na parking mestima. Mesta čita sa backend-a, pa backend mora
+da radi, a podrazumevani nalog `operater@demo.rs` pravi demo skripta (drugi nalog: `SIM_EMAIL` i `SIM_PASSWORD` u `.env`).
+Komande se pokreću iz foldera `backend`:
+
+    docker compose --profile sim up --build simulator                               # vozila sama dolaze i odlaze (Parking FIN)
+    docker compose --profile sim run --rm simulator auto --lokacija "Parking Plaza" # druga lokacija
+    docker compose --profile sim run --rm simulator zauzmi "Parking FIN" A3         # vozilo je stalo na A3
+    docker compose --profile sim run --rm simulator oslobodi "Parking FIN" A3       # vozilo je otišlo
+
+Sve poruke na brokeru se vide sa:
+
+    docker exec smartpark-mosquitto mosquitto_sub -v -t "smartpark/#"
 
 ## Testovi
 
