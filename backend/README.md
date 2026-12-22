@@ -29,14 +29,27 @@ http://localhost:8080/swagger-ui.html. Flyway sam pravi tabele pri prvom pokreta
 
 ## IoT simulator (F3)
 
-Simulator (`iot/simulator`) glumi senzore na parking mestima. Mesta čita sa backend-a, pa backend mora
-da radi, a podrazumevani nalog `operater@demo.rs` pravi demo skripta (drugi nalog: `SIM_EMAIL` i `SIM_PASSWORD` u `.env`).
-Komande se pokreću iz foldera `backend`:
+Simulator (`iot/simulator`) glumi senzore na parking mestima i brojač vozila na ulazu/izlazu. Mesta čita sa
+backend-a, pa backend mora da radi. Rezervacije i plaćanja pravi nalog vozača `simulator@demo.rs`, koji se sam
+registruje pri prvom pokretanju (drugi nalog vozača: `SIM_EMAIL` i `SIM_PASSWORD` u `.env`).
+Komande se pokreću iz foldera `backend`. Posle izmene simulatora prvo: `docker compose --profile sim build simulator`.
 
-    docker compose --profile sim up --build simulator                               # vozila sama dolaze i odlaze (Parking FIN)
+    docker compose --profile sim run --rm simulator auto                            # normalan dan (Parking FIN)
+    docker compose --profile sim run --rm simulator auto --scenario guzva           # gužva
+    docker compose --profile sim run --rm simulator auto --scenario kvar            # kvar senzora
     docker compose --profile sim run --rm simulator auto --lokacija "Parking Plaza" # druga lokacija
     docker compose --profile sim run --rm simulator zauzmi "Parking FIN" A3         # vozilo je stalo na A3
     docker compose --profile sim run --rm simulator oslobodi "Parking FIN" A3       # vozilo je otišlo
+
+| Scenario | Šta se dešava |
+|---|---|
+| `normalan` | Vozila dolaze sa rezervacijom, senzor započinje i završava parkiranje, pa se ono plati |
+| `guzva` | Parking se brzo puni, deo vozila dolazi bez rezervacije, a kad nema mesta vozilo uđe i odmah izađe |
+| `kvar` | Jedan senzor ćuti (vozilo na tom mestu vidi samo brojač), a jedan treperi |
+
+Poruke brojača idu na temu `smartpark/{lotId}/counters/ulaz-1/events`, `type` je `ENTRY`, `EXIT` ili `HEARTBEAT`:
+
+    {"deviceId":"brojac-3","type":"ENTRY","ts":1766070000000,"seq":42,"sig":""}
 
 Sve poruke na brokeru se vide sa:
 
