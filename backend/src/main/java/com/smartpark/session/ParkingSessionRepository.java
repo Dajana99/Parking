@@ -28,6 +28,15 @@ public interface ParkingSessionRepository extends JpaRepository<ParkingSession, 
             """)
     List<ParkingSession> findByStatuses(@Param("statuses") Collection<SessionStatus> statuses);
 
+    /** F3: parkiranje koje je u toku na mestu (vozilo jos nije izaslo). */
+    @Query("""
+            select s from ParkingSession s
+            where s.reservation.spot.id = :spotId
+              and s.endedAt is null
+              and s.status = com.smartpark.session.SessionStatus.AKTIVNA
+            """)
+    Optional<ParkingSession> findOngoingOnSpot(@Param("spotId") Long spotId);
+
     /** Da li korisnik ima otvorenu sesiju (aktivna ili neplacena) - koristi se i pri brisanju naloga (FR-04). */
     @Query("""
             select case when count(s) > 0 then true else false end from ParkingSession s
