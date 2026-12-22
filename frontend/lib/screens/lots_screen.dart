@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../api.dart';
 import '../auth.dart';
+import '../auto_refresh.dart';
 import '../parking.dart';
 import '../theme.dart';
 import 'reservation_screens.dart';
@@ -38,7 +39,7 @@ class MapScreen extends StatefulWidget {
   State<MapScreen> createState() => _MapScreenState();
 }
 
-class _MapScreenState extends State<MapScreen> {
+class _MapScreenState extends State<MapScreen> with AutoRefresh<MapScreen> {
   final _map = MapController();
   List<Lot>? _all; // svi parkinzi
   Object? _error;
@@ -73,9 +74,16 @@ class _MapScreenState extends State<MapScreen> {
         _selected = id == null ? null : lots.where((l) => l.id == id).firstOrNull;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = e);
+      if (!mounted) return;
+      setState(() {
+        _error = e;
+        if (e is ApiException && e.statusCode == 401) _all = null; // prijava je istekla
+      });
     }
   }
+
+  @override
+  Future<void> autoRefresh() => _fetch();
 
   void _select(Lot lot) {
     _searchFocus.unfocus();
@@ -600,7 +608,7 @@ class LotsScreen extends StatefulWidget {
   State<LotsScreen> createState() => _LotsScreenState();
 }
 
-class _LotsScreenState extends State<LotsScreen> {
+class _LotsScreenState extends State<LotsScreen> with AutoRefresh<LotsScreen> {
   late Future<List<Lot>> _lots;
 
   @override
@@ -608,6 +616,11 @@ class _LotsScreenState extends State<LotsScreen> {
     super.initState();
     _lots = _load();
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _lots, _load, (f) {
+        _lots = f;
+      });
 
   Future<List<Lot>> _load() => ParkingApi(context.read<ApiClient>()).lots();
 
@@ -625,7 +638,7 @@ class _LotsScreenState extends State<LotsScreen> {
       body: FutureBuilder(
         future: _lots,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) {
@@ -686,7 +699,7 @@ class LotDetailScreen extends StatefulWidget {
   State<LotDetailScreen> createState() => _LotDetailScreenState();
 }
 
-class _LotDetailScreenState extends State<LotDetailScreen> {
+class _LotDetailScreenState extends State<LotDetailScreen> with AutoRefresh<LotDetailScreen> {
   late Future<(List<Spot>, PriceList?)> _data;
 
   @override
@@ -694,6 +707,11 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
     super.initState();
     _data = _load();
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _data, _load, (f) {
+        _data = f;
+      });
 
   // ucitava mesta i cenovnik lokacije
   Future<(List<Spot>, PriceList?)> _load() async {
@@ -718,7 +736,7 @@ class _LotDetailScreenState extends State<LotDetailScreen> {
       body: FutureBuilder(
         future: _data,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) {

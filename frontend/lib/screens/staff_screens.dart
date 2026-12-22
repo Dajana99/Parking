@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -10,6 +9,7 @@ import 'package:provider/provider.dart';
 
 import '../api.dart';
 import '../auth.dart';
+import '../auto_refresh.dart';
 import '../parking.dart';
 import '../theme.dart';
 import 'lots_screen.dart';
@@ -18,9 +18,6 @@ import 'reservation_screens.dart';
 // Ekrani za OPERATERA i ADMINA
 // admin: true  -> upravlja lokacijama, mestima i cenovnicimaa
 // admin: false -> operater - stavlja mesta van upotrebe i vraca ih u upotrebu
-
-// stanje mesta menjaju rezervacije i senzori, pa se ekrani sami osvezavaju
-const _refreshInterval = Duration(seconds: 5);
 
 // PREGLED ZA OPERATERA - brojevi za sve parkinge, popunjenost i sta ceka operatera
 
@@ -31,10 +28,10 @@ class OperatorDashboardScreen extends StatefulWidget {
   State<OperatorDashboardScreen> createState() => _OperatorDashboardScreenState();
 }
 
-class _OperatorDashboardScreenState extends State<OperatorDashboardScreen> {
+class _OperatorDashboardScreenState extends State<OperatorDashboardScreen>
+    with AutoRefresh<OperatorDashboardScreen> {
   (List<Lot>, int, int)? _data; // parkinzi, neuspela placanja, neplacene kazne
   Object? _error;
-  Timer? _timer;
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
 
@@ -42,13 +39,6 @@ class _OperatorDashboardScreenState extends State<OperatorDashboardScreen> {
   void initState() {
     super.initState();
     _fetch();
-    _timer = Timer.periodic(_refreshInterval, (_) => _fetch());
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
   }
 
   Future<void> _fetch() async {
@@ -62,9 +52,16 @@ class _OperatorDashboardScreenState extends State<OperatorDashboardScreen> {
         _error = null;
       });
     } catch (e) {
-      if (mounted) setState(() => _error = e);
+      if (!mounted) return;
+      setState(() {
+        _error = e;
+        if (e is ApiException && e.statusCode == 401) _data = null; // prijava je istekla
+      });
     }
   }
+
+  @override
+  Future<void> autoRefresh() => _fetch();
 
   Future<void> _open(Widget screen) async {
     await Navigator.push(context, MaterialPageRoute(builder: (_) => screen));
@@ -318,9 +315,8 @@ class StaffLotsScreen extends StatefulWidget {
   State<StaffLotsScreen> createState() => _StaffLotsScreenState();
 }
 
-class _StaffLotsScreenState extends State<StaffLotsScreen> {
+class _StaffLotsScreenState extends State<StaffLotsScreen> with AutoRefresh<StaffLotsScreen> {
   late Future<List<Lot>> _lots;
-  Timer? _timer;
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
 
@@ -328,31 +324,14 @@ class _StaffLotsScreenState extends State<StaffLotsScreen> {
   void initState() {
     super.initState();
     _lots = _load();
-    _timer = Timer.periodic(_refreshInterval, (_) => _poll());
   }
 
   @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  Future<void> autoRefresh() => silentRefresh(() => _lots, _load, (f) {
+        _lots = f;
+      });
 
   Future<List<Lot>> _load() => _api.lots(includeInactive: widget.admin);
-
-  // osvezavanje u pozadini
-  Future<void> _poll() async {
-    final before = _lots;
-    try {
-      final fresh = await _load();
-      // ako je u medjuvremenu krenulo drugo osvezavanje, ovaj odgovor je zastareo
-      if (!mounted || !identical(before, _lots)) return;
-      setState(() {
-        _lots = Future.value(fresh);
-      });
-    } catch (_) {
-      // ostaje poslednje poznato stanje, sledeci pokusaj je za par sekundi
-    }
-  }
 
   Future<void> _refresh() async {
     setState(() {
@@ -750,9 +729,8 @@ class ManageLotScreen extends StatefulWidget {
   State<ManageLotScreen> createState() => _ManageLotScreenState();
 }
 
-class _ManageLotScreenState extends State<ManageLotScreen> {
+class _ManageLotScreenState extends State<ManageLotScreen> with AutoRefresh<ManageLotScreen> {
   late Future<(List<Spot>, List<PriceList>)> _data;
-  Timer? _timer;
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
 
@@ -760,35 +738,18 @@ class _ManageLotScreenState extends State<ManageLotScreen> {
   void initState() {
     super.initState();
     _data = _load();
-    _timer = Timer.periodic(_refreshInterval, (_) => _poll());
   }
 
   @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
+  Future<void> autoRefresh() => silentRefresh(() => _data, _load, (f) {
+        _data = f;
+      });
 
   // mesta i za admina sve verzije cenvnika
   Future<(List<Spot>, List<PriceList>)> _load() async {
     final spots = await _api.spots(widget.lot.id);
     final prices = widget.admin ? await _api.priceHistory(widget.lot.id) : <PriceList>[];
     return (spots, prices);
-  }
-
-  // osvezavanje u pozadini
-  Future<void> _poll() async {
-    final before = _data;
-    try {
-      final fresh = await _load();
-      // ako je u medjuvremenu krenulo drugo osvezavanje, ovaj odgovor je zastareo
-      if (!mounted || !identical(before, _data)) return;
-      setState(() {
-        _data = Future.value(fresh);
-      });
-    } catch (_) {
-      // ostaje poslednje poznato stanje, sledeci pokusaj je za par sekundi
-    }
   }
 
   Future<void> _refresh() async {
@@ -1201,7 +1162,7 @@ class ReservationsSearchScreen extends StatefulWidget {
   State<ReservationsSearchScreen> createState() => _ReservationsSearchScreenState();
 }
 
-class _ReservationsSearchScreenState extends State<ReservationsSearchScreen> {
+class _ReservationsSearchScreenState extends State<ReservationsSearchScreen> with AutoRefresh<ReservationsSearchScreen> {
   List<Lot> _lots = [];
   int? _lotId; // null = sve lokacije
   ReservationStatus? _status; // null = svi statusi
@@ -1218,6 +1179,11 @@ class _ReservationsSearchScreenState extends State<ReservationsSearchScreen> {
       if (mounted) setState(() => _lots = lots);
     }).catchError((_) {}); // bez liste lokacija filter samo ostaje "Sve lokacije"
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _results, _search, (f) {
+        _results = f;
+      });
 
   // izabrani dan - od 00:00 do 00:00 sledeceg dana (po pocetku rezervacije)
   Future<List<Reservation>> _search() {
@@ -1309,7 +1275,7 @@ class _ReservationsSearchScreenState extends State<ReservationsSearchScreen> {
             child: FutureBuilder(
               future: _results,
               builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
+                if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
                   return const Center(child: CircularProgressIndicator());
                 }
                 if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _reload);
@@ -1363,7 +1329,7 @@ class FailedPaymentsScreen extends StatefulWidget {
   State<FailedPaymentsScreen> createState() => _FailedPaymentsScreenState();
 }
 
-class _FailedPaymentsScreenState extends State<FailedPaymentsScreen> {
+class _FailedPaymentsScreenState extends State<FailedPaymentsScreen> with AutoRefresh<FailedPaymentsScreen> {
   late Future<List<Session>> _sessions;
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
@@ -1373,6 +1339,11 @@ class _FailedPaymentsScreenState extends State<FailedPaymentsScreen> {
     super.initState();
     _sessions = _api.searchSessions(SessionStatus.placanjeNeuspesno);
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _sessions, () => _api.searchSessions(SessionStatus.placanjeNeuspesno), (f) {
+        _sessions = f;
+      });
 
   Future<void> _refresh() async {
     setState(() {
@@ -1408,7 +1379,7 @@ class _FailedPaymentsScreenState extends State<FailedPaymentsScreen> {
       body: FutureBuilder(
         future: _sessions,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
@@ -1497,7 +1468,7 @@ class PenaltiesScreen extends StatefulWidget {
   State<PenaltiesScreen> createState() => _PenaltiesScreenState();
 }
 
-class _PenaltiesScreenState extends State<PenaltiesScreen> {
+class _PenaltiesScreenState extends State<PenaltiesScreen> with AutoRefresh<PenaltiesScreen> {
   PenaltyStatus _status = PenaltyStatus.neplacena;
   late Future<List<Penalty>> _penalties;
 
@@ -1508,6 +1479,11 @@ class _PenaltiesScreenState extends State<PenaltiesScreen> {
     super.initState();
     _penalties = _api.searchPenalties(_status);
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _penalties, () => _api.searchPenalties(_status), (f) {
+        _penalties = f;
+      });
 
   Future<void> _refresh() async {
     setState(() {
@@ -1575,7 +1551,7 @@ class _PenaltiesScreenState extends State<PenaltiesScreen> {
             child: FutureBuilder(
               future: _penalties,
               builder: (context, snapshot) {
-                if (snapshot.connectionState != ConnectionState.done) {
+                if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
                   return const Center(child: CircularProgressIndicator());
                 }
                 if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
@@ -1677,7 +1653,7 @@ class PlansScreen extends StatefulWidget {
   State<PlansScreen> createState() => _PlansScreenState();
 }
 
-class _PlansScreenState extends State<PlansScreen> {
+class _PlansScreenState extends State<PlansScreen> with AutoRefresh<PlansScreen> {
   late Future<(List<SubscriptionPlan>, List<Lot>)> _data;
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
@@ -1687,6 +1663,11 @@ class _PlansScreenState extends State<PlansScreen> {
     super.initState();
     _data = _load();
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _data, _load, (f) {
+        _data = f;
+      });
 
   Future<(List<SubscriptionPlan>, List<Lot>)> _load() async =>
       (await _api.plans(includeInactive: true), await _api.lots());
@@ -1767,7 +1748,7 @@ class _PlansScreenState extends State<PlansScreen> {
     return FutureBuilder(
       future: _data,
       builder: (context, snapshot) {
-        final ready = snapshot.connectionState == ConnectionState.done && !snapshot.hasError;
+        final ready = snapshot.hasData;
         return Scaffold(
           appBar: AppBar(title: const Text('Pretplate')),
           floatingActionButton: ready
@@ -1778,7 +1759,7 @@ class _PlansScreenState extends State<PlansScreen> {
                 )
               : null,
           body: () {
-            if (snapshot.connectionState != ConnectionState.done) {
+            if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
               return const Center(child: CircularProgressIndicator());
             }
             if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
@@ -1848,7 +1829,7 @@ class UsersScreen extends StatefulWidget {
   State<UsersScreen> createState() => _UsersScreenState();
 }
 
-class _UsersScreenState extends State<UsersScreen> {
+class _UsersScreenState extends State<UsersScreen> with AutoRefresh<UsersScreen> {
   late Future<List<User>> _users;
   String _query = '';
   UserRole? _role; // null = svi
@@ -1860,6 +1841,11 @@ class _UsersScreenState extends State<UsersScreen> {
     super.initState();
     _users = _api.users();
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _users, _api.users, (f) {
+        _users = f;
+      });
 
   Future<void> _refresh() async {
     setState(() {
@@ -1938,7 +1924,7 @@ class _UsersScreenState extends State<UsersScreen> {
       body: FutureBuilder(
         future: _users,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);

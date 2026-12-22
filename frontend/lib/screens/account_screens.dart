@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../api.dart';
 import '../auth.dart';
+import '../auto_refresh.dart';
 import '../parking.dart';
 import '../theme.dart';
 import 'auth_screens.dart';
@@ -21,7 +22,7 @@ class SubscriptionsScreen extends StatefulWidget {
   State<SubscriptionsScreen> createState() => _SubscriptionsScreenState();
 }
 
-class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
+class _SubscriptionsScreenState extends State<SubscriptionsScreen> with AutoRefresh<SubscriptionsScreen> {
   late Future<(List<SubscriptionPlan>, List<Subscription>)> _data;
 
   ParkingApi get _api => ParkingApi(context.read<ApiClient>());
@@ -31,6 +32,11 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
     super.initState();
     _data = _load();
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _data, _load, (f) {
+        _data = f;
+      });
 
   Future<(List<SubscriptionPlan>, List<Subscription>)> _load() async =>
       (await _api.plans(), await _api.mySubscriptions());
@@ -86,7 +92,7 @@ class _SubscriptionsScreenState extends State<SubscriptionsScreen> {
       body: FutureBuilder(
         future: _data,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);

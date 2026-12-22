@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../api.dart';
 import '../auth.dart';
+import '../auto_refresh.dart';
 import '../parking.dart';
 import '../theme.dart';
 import 'account_screens.dart';
@@ -86,7 +87,7 @@ class ProfileHubScreen extends StatefulWidget {
   State<ProfileHubScreen> createState() => _ProfileHubScreenState();
 }
 
-class _ProfileHubScreenState extends State<ProfileHubScreen> {
+class _ProfileHubScreenState extends State<ProfileHubScreen> with AutoRefresh<ProfileHubScreen> {
   // samo za vozaca: aktivna pretplata i neplacene kazne
   Future<(Subscription?, List<Penalty>)>? _driverInfo;
 
@@ -116,7 +117,18 @@ class _ProfileHubScreenState extends State<ProfileHubScreen> {
   }
 
   void _load() {
-    if (mounted) setState(() => _driverInfo = _fetch());
+    if (!mounted) return;
+    setState(() {
+      _driverInfo = _fetch();
+    });
+  }
+
+  @override
+  Future<void> autoRefresh() async {
+    if (_driverInfo == null) return; // operater i admin nemaju sta da osveze
+    await silentRefresh(() => _driverInfo!, () => _fetch()!, (f) {
+      _driverInfo = f;
+    });
   }
 
   // otvori stranicu, a posle povratka osvezi podatke

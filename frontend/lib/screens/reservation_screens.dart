@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:provider/provider.dart';
 
 import '../api.dart';
+import '../auto_refresh.dart';
 import '../parking.dart';
 import '../theme.dart';
 import 'lots_screen.dart';
@@ -19,7 +20,7 @@ class NewReservationScreen extends StatefulWidget {
   State<NewReservationScreen> createState() => _NewReservationScreenState();
 }
 
-class _NewReservationScreenState extends State<NewReservationScreen> {
+class _NewReservationScreenState extends State<NewReservationScreen> with AutoRefresh<NewReservationScreen> {
   static const _durations = [30, 60, 90, 120, 180, 240, 480, 720, 1440];
 
   final _formKey = GlobalKey<FormState>();
@@ -94,6 +95,34 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
     });
   }
 
+  // slobodno u terminu, a ako termin pocinje uskoro, na mestu ne sme da stoji ni vozilo (javlja senzor)
+  bool _isFree(Spot s) =>
+      s.availableInInterval == true &&
+      !(s.status == SpotStatus.zauzeto && _start.isBefore(DateTime.now().add(const Duration(minutes: 15))));
+
+  // zauzece mesta se osvezava dok vozac bira
+  @override
+  Future<void> autoRefresh() async {
+    if (_saving || _loadingSpots) return;
+    final asap = _asap, minutes = _minutes;
+    final start = asap ? _now() : _start;
+    final spots = await ParkingApi(context.read<ApiClient>())
+        .spots(widget.lot.id, from: start, to: start.add(Duration(minutes: minutes)));
+    // termin je u medjuvremenu promenjen ili je rezervacija vec poslata
+    if (!mounted || _saving || _loadingSpots || asap != _asap || minutes != _minutes) return;
+    if (!asap && start != _start) return;
+    setState(() {
+      if (_spots == null) _error = null; // prvo ucitavanje nije uspelo, sada jeste
+      _start = start;
+      _spots = spots;
+      final selected = _selectedSpot;
+      if (selected != null && !_isFree(selected)) {
+        _selectedSpotId = null;
+        _error = 'Mesto ${selected.spotNumber} više nije slobodno. Izaberite drugo.';
+      }
+    });
+  }
+
   Future<void> _pickDate() async {
     final now = DateTime.now();
     final date = await showDatePicker(
@@ -130,8 +159,24 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
   Spot? get _selectedSpot =>
       _spots?.where((s) => s.id == _selectedSpotId).firstOrNull;
 
+  static String? _validatePlate(String? v) {
+    final plate = (v ?? '').trim();
+    if (plate.isEmpty) return 'Registarska oznaka je obavezna.';
+    if (!RegExp(r'^[A-Za-z0-9ČĆŠĐŽčćšđž -]{2,15}$').hasMatch(plate)) {
+      return 'Dozvoljena su slova, brojevi, razmak i crtica (2–15 znakova).';
+    }
+    return null;
+  }
+
   Future<void> _submit() async {
-    if (_saving || !_formKey.currentState!.validate()) return;
+    if (_saving) return;
+    // polje za tablice je mozda van ekrana, pa se greska prikazuje i iznad dugmeta
+    final plateError = _validatePlate(_plate.text);
+    if (plateError != null) {
+      _formKey.currentState!.validate();
+      setState(() => _error = plateError);
+      return;
+    }
     if (_asap) _start = _now(); // "Odmah" = sada, u trenutku rezervacije
     if (_start.isBefore(DateTime.now().subtract(const Duration(minutes: 1)))) {
       setState(() => _error =
@@ -172,7 +217,7 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final freeCount = _spots?.where((s) => s.availableInInterval == true).length ?? 0;
+    final freeCount = _spots?.where(_isFree).length ?? 0;
     final selected = _selectedSpot;
     final estimate = _estimate;
 
@@ -272,14 +317,7 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
                 hintText: 'npr. KG-123-AB',
                 prefixIcon: Icon(Icons.directions_car),
               ),
-              validator: (v) {
-                final plate = (v ?? '').trim();
-                if (plate.isEmpty) return 'Registarska oznaka je obavezna.';
-                if (!RegExp(r'^[A-Za-z0-9ČĆŠĐŽčćšđž -]{2,15}$').hasMatch(plate)) {
-                  return 'Dozvoljena su slova, brojevi, razmak i crtica (2–15 znakova).';
-                }
-                return null;
-              },
+              validator: _validatePlate,
             ),
             const SizedBox(height: 20),
 
@@ -332,25 +370,18 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
                             for (final s in _spots!)
                               _SpotCell(
                                 spot: s,
+                                available: _isFree(s),
                                 selected: s.id == _selectedSpotId,
-                                onTap: () => setState(() => _selectedSpotId = s.id),
+                                onTap: () => setState(() {
+                                  _selectedSpotId = s.id;
+                                  _error = null;
+                                }),
                               ),
                           ],
                         ),
                       ),
                     ),
             const SizedBox(height: 12),
-
-            if (_error != null)
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: AppColors.occupiedBg,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Text(_error!, style: const TextStyle(color: AppColors.occupiedText)),
-              ),
 
             const Text(
               'Ako ne stignete u roku od 15 minuta od početka, rezervacija ističe '
@@ -372,34 +403,51 @@ class _NewReservationScreenState extends State<NewReservationScreen> {
           top: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-            child: Row(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      selected == null
-                          ? 'Mesto nije izabrano'
-                          : 'Mesto ${selected.spotNumber} · ${_durationLabel(_minutes)}',
-                      style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                // greska stoji uz dugme, da se vidi bez skrolovanja
+                if (_error != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.occupiedBg,
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    Text(
-                      estimate == null ? '—' : formatDin(estimate),
-                      style: const TextStyle(
-                          fontSize: 22, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
+                    child: Text(_error!, style: const TextStyle(color: AppColors.occupiedText)),
+                  ),
+                Row(
+                  children: [
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          selected == null
+                              ? 'Mesto nije izabrano'
+                              : 'Mesto ${selected.spotNumber} · ${_durationLabel(_minutes)}',
+                          style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+                        ),
+                        Text(
+                          estimate == null ? '—' : formatDin(estimate),
+                          style: const TextStyle(
+                              fontSize: 22, fontWeight: FontWeight.w700, color: AppColors.primaryDark),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: selected == null || _saving ? null : _submit,
+                        child: _saving
+                            ? const SizedBox(
+                                width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                            : Text(selected == null ? 'Izaberite mesto' : 'Rezerviši ${selected.spotNumber}'),
+                      ),
                     ),
                   ],
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: FilledButton(
-                    onPressed: selected == null || _saving ? null : _submit,
-                    child: _saving
-                        ? const SizedBox(
-                            width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-                        : Text(selected == null ? 'Izaberite mesto' : 'Rezerviši ${selected.spotNumber}'),
-                  ),
                 ),
               ],
             ),
@@ -472,15 +520,14 @@ class _LegendDot extends StatelessWidget {
 
 // jedno mesto u mrezi
 class _SpotCell extends StatelessWidget {
-  const _SpotCell({required this.spot, required this.selected, required this.onTap});
+  const _SpotCell({required this.spot, required this.available, required this.selected, required this.onTap});
   final Spot spot;
+  final bool available; // moze da se rezervise u izabranom terminu
   final bool selected;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final available = spot.availableInInterval == true;
-
     // izgled zavisi od toga da li je mesto slobodno u izabranom terminu
     final (Color bg, Color fg, Color border, String? text, bool car) = selected
         ? (AppColors.primary, Colors.white, AppColors.primary, 'Izabrano', false)
@@ -537,8 +584,17 @@ class ReservationConfirmedScreen extends StatefulWidget {
   State<ReservationConfirmedScreen> createState() => _ReservationConfirmedScreenState();
 }
 
-class _ReservationConfirmedScreenState extends State<ReservationConfirmedScreen> {
+class _ReservationConfirmedScreenState extends State<ReservationConfirmedScreen>
+    with AutoRefresh<ReservationConfirmedScreen> {
   bool _cancelling = false;
+  Session? _session; // parkiranje, cim ga senzor zapocne
+
+  @override
+  Future<void> autoRefresh() async {
+    final sessions = await ParkingApi(context.read<ApiClient>()).mySessions();
+    final session = sessions.where((s) => s.reservationId == widget.reservation.id).firstOrNull;
+    if (mounted && session != null) setState(() => _session = session);
+  }
 
   Future<void> _cancel() async {
     final ok = await showDialog<bool>(
@@ -570,6 +626,8 @@ class _ReservationConfirmedScreenState extends State<ReservationConfirmedScreen>
     final r = widget.reservation;
     final lot = widget.lot;
     final deadline = r.startAt.add(const Duration(minutes: 15));
+    final session = _session;
+    final parked = session != null && session.endedAt == null;
 
     return Scaffold(
       appBar: AppBar(
@@ -614,7 +672,8 @@ class _ReservationConfirmedScreenState extends State<ReservationConfirmedScreen>
                           ],
                         ),
                       ),
-                      StatusPill(r.status.label, color: AppColors.primaryDark, background: AppColors.primaryLight),
+                      StatusPill(session == null ? r.status.label : (parked ? 'Parkiranje u toku' : 'Parkiranje završeno'),
+                          color: AppColors.primaryDark, background: AppColors.primaryLight),
                     ],
                   ),
                   const SizedBox(height: 16),
@@ -694,12 +753,16 @@ class _ReservationConfirmedScreenState extends State<ReservationConfirmedScreen>
                   ),
                   const SizedBox(height: 14),
                   _StepRow(
-                    icon: Icons.sensors,
-                    color: AppColors.primary,
-                    background: AppColors.primaryLight,
+                    icon: session == null ? Icons.sensors : Icons.check,
+                    color: session == null ? AppColors.primary : Colors.white,
+                    background: session == null ? AppColors.primaryLight : AppColors.free,
                     title: 'Parkiranje',
-                    text: 'Kad stignete, parkiranje započinjete u kartici Rezervacije. '
-                        'Kasnije će to raditi senzor na mestu ${r.spotNumber}.',
+                    text: session == null
+                        ? 'Kad stanete na mesto ${r.spotNumber}, senzor sam započinje parkiranje. '
+                            'Možete ga započeti i u kartici Rezervacije.'
+                        : parked
+                            ? 'Parkiranje je počelo u ${formatTime(session.startedAt)}. Pratite ga u kartici Rezervacije.'
+                            : 'Parkiranje je završeno u ${formatTime(session.endedAt!)}. Detalji su u kartici Rezervacije.',
                   ),
                   const SizedBox(height: 14),
                   const _StepRow(
@@ -720,7 +783,7 @@ class _ReservationConfirmedScreenState extends State<ReservationConfirmedScreen>
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
           child: Row(
             children: [
-              if (r.status.canCancel) ...[
+              if (r.status.canCancel && session == null) ...[
                 Expanded(
                   child: OutlinedButton(
                     style: OutlinedButton.styleFrom(
@@ -809,7 +872,7 @@ class MyReservationsScreen extends StatefulWidget {
   State<MyReservationsScreen> createState() => _MyReservationsScreenState();
 }
 
-class _MyReservationsScreenState extends State<MyReservationsScreen> {
+class _MyReservationsScreenState extends State<MyReservationsScreen> with AutoRefresh<MyReservationsScreen> {
   // rezervacije i parkiranja (sesije) - sesija se uparuje sa rezervacijom po reservationId
   late Future<(List<Reservation>, Map<int, Session>)> _data;
   bool _showPast = false; // kartica "Aktivne" ili "Prošle"
@@ -821,6 +884,11 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
     super.initState();
     _data = _load();
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _data, _load, (f) {
+        _data = f;
+      });
 
   Future<(List<Reservation>, Map<int, Session>)> _load() async {
     final reservations = await _api.myReservations();
@@ -893,7 +961,7 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
       body: FutureBuilder(
         future: _data,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) {
@@ -939,7 +1007,8 @@ class _MyReservationsScreenState extends State<MyReservationsScreen> {
                 const SizedBox(height: 14),
                 if (!_showPast) ...[
                   for (final r in parking)
-                    _ActiveParkingCard(r, sessions[r.id]!, onEnd: () => _end(sessions[r.id]!), onExtended: _refresh),
+                    _ActiveParkingCard(r, sessions[r.id]!,
+                        key: ValueKey(r.id), onEnd: () => _end(sessions[r.id]!), onExtended: _refresh),
                   for (final r in unpaid)
                     _UnpaidCard(sessions[r.id]!, onPay: () => _pay(sessions[r.id]!)),
                   if (upcoming.isNotEmpty) ...[
@@ -995,7 +1064,8 @@ class _EmptyBox extends StatelessWidget {
 
 // parkiranje u toku, tece vreme
 class _ActiveParkingCard extends StatefulWidget {
-  const _ActiveParkingCard(this.r, this.session, {required this.onEnd, required this.onExtended});
+  const _ActiveParkingCard(this.r, this.session,
+      {super.key, required this.onEnd, required this.onExtended});
   final Reservation r;
   final Session session;
   final VoidCallback onEnd;
@@ -1695,7 +1765,7 @@ class HistoryScreen extends StatefulWidget {
   State<HistoryScreen> createState() => _HistoryScreenState();
 }
 
-class _HistoryScreenState extends State<HistoryScreen> {
+class _HistoryScreenState extends State<HistoryScreen> with AutoRefresh<HistoryScreen> {
   late Future<History> _data;
   late HistoryFilter _filter = widget.initialFilter;
 
@@ -1704,6 +1774,11 @@ class _HistoryScreenState extends State<HistoryScreen> {
     super.initState();
     _data = ParkingApi(context.read<ApiClient>()).history();
   }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _data, () => ParkingApi(context.read<ApiClient>()).history(), (f) {
+        _data = f;
+      });
 
   Future<void> _refresh() async {
     setState(() {
@@ -1744,7 +1819,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
       body: FutureBuilder(
         future: _data,
         builder: (context, snapshot) {
-          if (snapshot.connectionState != ConnectionState.done) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
             return const Center(child: CircularProgressIndicator());
           }
           if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
