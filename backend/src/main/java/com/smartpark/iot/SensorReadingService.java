@@ -1,7 +1,6 @@
 package com.smartpark.iot;
 
 import com.smartpark.lot.ParkingSpot;
-import com.smartpark.lot.SpotStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -10,7 +9,8 @@ import java.time.Instant;
 
 /**
  * Prijem ocitavanja senzora zauzetosti (F3). Proverava da poruka zaista dolazi od senzora
- * tog mesta, upisuje je u sensor_readings i menja status mesta.
+ * tog mesta, upisuje je u sensor_readings i prosledjuje promenu zauzetosti poslovnom procesu
+ * (SpotOccupancyHandler: pocetak/kraj parkiranja, upozorenja).
  * Ulaz je nezavisan od MQTT-a, pa ga testovi i simulacije mogu zvati direktno.
  */
 @Service
@@ -18,13 +18,16 @@ public class SensorReadingService {
 
     private final DeviceRepository deviceRepository;
     private final SensorReadingRepository readingRepository;
+    private final SpotOccupancyHandler occupancyHandler;
     private final Clock clock;
 
     public SensorReadingService(DeviceRepository deviceRepository,
                                 SensorReadingRepository readingRepository,
+                                SpotOccupancyHandler occupancyHandler,
                                 Clock clock) {
         this.deviceRepository = deviceRepository;
         this.readingRepository = readingRepository;
+        this.occupancyHandler = occupancyHandler;
         this.clock = clock;
     }
 
@@ -50,21 +53,9 @@ public class SensorReadingService {
         device.markSeen(now, msg.seq());
 
         if (!heartbeat) {
-            applyOccupancy(spot, msg.occupied());
+            occupancyHandler.apply(spot, device, msg.occupied());
         }
         return reading;
-    }
-
-    /** Status mesta prati senzor; mesto van upotrebe se ne dira. */
-    private void applyOccupancy(ParkingSpot spot, boolean occupied) {
-        if (spot.getStatus() == SpotStatus.VAN_UPOTREBE) {
-            return;
-        }
-        if (occupied) {
-            spot.setStatus(SpotStatus.ZAUZETO);
-        } else if (spot.getStatus() == SpotStatus.ZAUZETO) {
-            spot.setStatus(SpotStatus.SLOBODNO);
-        }
     }
 
     private static void validateFields(OccupancyMessage msg) {
