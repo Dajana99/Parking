@@ -182,6 +182,14 @@ Kazne nastaju automatski, iznos je iz cenovnika lokacije:
 - `PREKORACENJE` (`overstay_fine`) – parkiranje je završeno više od
   `smartpark.penalty.overstay-tolerance-minutes` (podrazumevano 10) posle kraja rezervacije.
 
+## IoT: istorija očitavanja (F3)
+
+| Metoda | Putanja | Ko | Telo | Odgovor |
+|---|---|---|---|---|
+| GET | `/api/spots/{id}/readings?limit=` | operater, admin | – | `[{id, occupied, deviceTs, receivedAt}]`, najnovije prvo; 404 nepoznato mesto |
+
+`limit` je od 1 do 200, podrazumevano 50. Heartbeat poruke se ne prikazuju.
+
 ## Moj nalog i nalozi (FR-04, FR-05, FR-19)
 
 | Metoda | Putanja | Ko | Telo | Odgovor |
