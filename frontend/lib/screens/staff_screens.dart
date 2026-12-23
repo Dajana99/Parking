@@ -879,6 +879,16 @@ class _ManageLotScreenState extends State<ManageLotScreen> with AutoRefresh<Mana
                 Text('Razlog: ${spot.outOfServiceReason}', style: const TextStyle(color: AppColors.textMuted)),
               ],
               const SizedBox(height: 16),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.sensors),
+                label: const Text('Istorija senzora'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  Navigator.push(context,
+                      MaterialPageRoute(builder: (_) => SpotHistoryScreen(lot: widget.lot, spot: spot)));
+                },
+              ),
+              const SizedBox(height: 8),
               FilledButton.icon(
                 style: out ? null : FilledButton.styleFrom(backgroundColor: AppColors.inactive),
                 icon: Icon(out ? Icons.check_circle_outline : Icons.block),
@@ -1038,6 +1048,130 @@ class _ManageLotScreenState extends State<ManageLotScreen> with AutoRefresh<Mana
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+// ISTORIJA SENZORA - kad je senzor na mestu javio zauzeto, a kad slobodno
+
+class SpotHistoryScreen extends StatefulWidget {
+  const SpotHistoryScreen({super.key, required this.lot, required this.spot});
+  final Lot lot;
+  final Spot spot;
+
+  @override
+  State<SpotHistoryScreen> createState() => _SpotHistoryScreenState();
+}
+
+class _SpotHistoryScreenState extends State<SpotHistoryScreen> with AutoRefresh<SpotHistoryScreen> {
+  static const _limit = 50;
+
+  late Future<List<SensorReading>> _readings;
+
+  @override
+  void initState() {
+    super.initState();
+    _readings = _load();
+  }
+
+  @override
+  Future<void> autoRefresh() => silentRefresh(() => _readings, _load, (f) {
+        _readings = f;
+      });
+
+  Future<List<SensorReading>> _load() =>
+      ParkingApi(context.read<ApiClient>()).readings(widget.spot.id, limit: _limit);
+
+  Future<void> _refresh() async {
+    setState(() {
+      _readings = _load();
+    });
+    await _readings;
+  }
+
+  static String _day(DateTime t) => formatDate(t) == formatDate(DateTime.now()) ? 'Danas' : formatDate(t);
+
+  static String _duration(Duration d) {
+    if (d.inMinutes < 1) return '${d.inSeconds} s';
+    if (d.inHours < 1) return '${d.inMinutes} min';
+    return '${d.inHours} h ${d.inMinutes % 60} min';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Senzor na mestu ${widget.spot.spotNumber}')),
+      body: FutureBuilder(
+        future: _readings,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState != ConnectionState.done && !snapshot.hasData) {
+            return const Center(child: CircularProgressIndicator());
+          }
+          if (snapshot.hasError) return ErrorView(snapshot.error!, onRetry: _refresh);
+          final list = snapshot.data!;
+          return RefreshIndicator(
+            onRefresh: _refresh,
+            child: ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
+              children: [
+                Text(widget.lot.name, style: const TextStyle(color: AppColors.textMuted)),
+                if (list.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 48),
+                    child: Text('Senzor na ovom mestu još nije javio nijednu promenu.', textAlign: TextAlign.center),
+                  ),
+                for (var i = 0; i < list.length; i++) ...[
+                  // naslov kad pocinje novi dan
+                  if (i == 0 || _day(list[i].receivedAt) != _day(list[i - 1].receivedAt))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 14, bottom: 6),
+                      child: Text(_day(list[i].receivedAt),
+                          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    ),
+                  // lista ide od najnovijeg, pa je stanje trajalo do prethodnog u listi
+                  _ReadingRow(list[i],
+                      note: i == 0
+                          ? 'Poslednje očitavanje'
+                          : 'Trajalo ${_duration(list[i - 1].receivedAt.difference(list[i].receivedAt))}'),
+                ],
+                if (list.length == _limit)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 10),
+                    child: Text('Prikazano je poslednjih $_limit očitavanja.',
+                        textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: AppColors.textMuted)),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+// jedno ocitavanje: vreme, zauzeto/slobodno i koliko je trajalo
+class _ReadingRow extends StatelessWidget {
+  const _ReadingRow(this.reading, {required this.note});
+  final SensorReading reading;
+  final String note;
+
+  @override
+  Widget build(BuildContext context) {
+    final occupied = reading.occupied;
+    final color = occupied ? AppColors.occupiedText : AppColors.freeText;
+    final background = occupied ? AppColors.occupiedBg : AppColors.freeBg;
+    final t = reading.receivedAt;
+    return Card(
+      child: ListTile(
+        leading: IconTile(occupied ? Icons.directions_car_filled : Icons.check,
+            color: color, background: background, size: 40),
+        title: Text(occupied ? 'Zauzeto' : 'Slobodno', style: TextStyle(fontWeight: FontWeight.w700, color: color)),
+        subtitle: Text(note),
+        // i sekunde, da se vidi kad senzor treperi
+        trailing: Text('${formatTime(t)}:${t.second.toString().padLeft(2, '0')}',
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
       ),
     );
   }

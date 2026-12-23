@@ -75,6 +75,18 @@ class Spot {
         availableInInterval = json['availableInInterval'] as bool?;
 }
 
+// jedno ocitavanje senzora na mestu
+class SensorReading {
+  final int id;
+  final bool occupied; // true = zauzeto, false = slobodno
+  final DateTime receivedAt; // kad je backend primio poruku
+
+  SensorReading.fromJson(Map<String, dynamic> json)
+      : id = (json['id'] as num).toInt(),
+        occupied = json['occupied'] as bool,
+        receivedAt = DateTime.parse(json['receivedAt'] as String).toLocal();
+}
+
 // cenovnik lokacije
 class PriceList {
   final double pricePerHour;
@@ -537,6 +549,12 @@ class ParkingApi {
   // PUT /api/spots/{id} - nova oznaka mesta
   Future<void> renameSpot(int spotId, String spotNumber) =>
       _api.put('/spots/$spotId', {'spotNumber': spotNumber.trim()});
+
+  // GET /api/spots/{id}/readings - istorija ocitavanja senzora, najnovije prvo
+  Future<List<SensorReading>> readings(int spotId, {int limit = 50}) async {
+    final list = await _api.get('/spots/$spotId/readings?limit=$limit') as List;
+    return list.map((e) => SensorReading.fromJson(e)).toList();
+  }
 
   // GET /api/price-lists?lotId= - sve verzije cenovnika, najnovija prva
   Future<List<PriceList>> priceHistory(int lotId) async {
