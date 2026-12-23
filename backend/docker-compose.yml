@@ -3,6 +3,7 @@
 #   docker compose up -d                      baza i MQTT broker (backend se pokrece iz IDE-a ili mvn spring-boot:run)
 #   docker compose --profile app up -d --build   isto + backend na http://localhost:8080
 #   docker compose --profile sim up --build simulator   simulator senzora i brojaca (backend mora da radi)
+#   docker compose --profile napad run --rm napad njuskaj   napad na nezasticenu komunikaciju (faza C to zaustavlja)
 services:
   db:
     image: postgres:16-alpine
@@ -66,6 +67,16 @@ services:
     depends_on:
       - mosquitto
     command: ["auto"]
+
+  # Napad na nezasticenu komunikaciju (F3, korak 10). Radi samo dok nema TLS-a i potpisa (faza C).
+  napad:
+    profiles: ["napad"]
+    build: ../iot/napad
+    container_name: smartpark-napad
+    environment:
+      SIM_MQTT_HOST: mosquitto
+    depends_on:
+      - mosquitto
 
 volumes:
   smartpark-db-data:

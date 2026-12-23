@@ -182,6 +182,20 @@ Kazne nastaju automatski, iznos je iz cenovnika lokacije:
 - `PREKORACENJE` (`overstay_fine`) – parkiranje je završeno više od
   `smartpark.penalty.overstay-tolerance-minutes` (podrazumevano 10) posle kraja rezervacije.
 
+## IoT: napad na nezaštićenu komunikaciju (F3)
+
+Skripta `iot/napad` pokazuje zašto faza C (TLS, lozinke, HMAC potpis) treba da postoji: dok toga nema,
+svako ko se poveže na broker može da prisluškuje, lažira i ponavlja poruke senzora. Pušta se SAMO na
+lokalnom brokeru, iz foldera `backend`:
+
+    docker compose --profile napad run --rm napad njuskaj                      # ispisuje sav saobraćaj (nije šifrovan)
+    docker compose --profile napad run --rm napad lazno-slobodno 3 123         # lažno "slobodno" za mesto (lotId spotId)
+    docker compose --profile napad run --rm napad lazno-zauzeto  3 123         # lažno "zauzeto"
+    docker compose --profile napad run --rm napad ponovi                       # snimi pravu poruku pa je pošalji ponovo
+
+`lotId` i `spotId` se pročitaju iz `njuskaj` (vide se u temi `smartpark/{lotId}/spots/{spotId}/occupancy`).
+U fazi C isti napad prestaje da radi: broker traži lozinku i TLS, a backend odbija poruke bez ispravnog potpisa.
+
 ## IoT: istorija očitavanja (F3)
 
 | Metoda | Putanja | Ko | Telo | Odgovor |
