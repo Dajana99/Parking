@@ -7,6 +7,6 @@ import java.util.List;
 
 public interface SensorReadingRepository extends JpaRepository<SensorReading, Long> {
 
-    /** Istorija ocitavanja jednog mesta, najnovija prva (operater). */
-    List<SensorReading> findBySpotIdOrderByReceivedAtDesc(Long spotId, Pageable page);
+    /** Istorija poruka jedne vrste za mesto, najnovija prva (operater). */
+    List<SensorReading> findBySpotIdAndKindOrderByReceivedAtDescIdDesc(Long spotId, ReadingKind kind, Pageable page);
 }
