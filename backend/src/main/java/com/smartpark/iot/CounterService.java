@@ -48,6 +48,9 @@ public class CounterService {
         Instant now = clock.instant();
         updateVehicleCount(counter, kind, now);
         counter.markSeen(now, msg.seq());
+        if (kind == ReadingKind.HEARTBEAT) {
+            counter.markHeartbeat(now, silence);
+        }
         return readingRepository.save(new SensorReading(
                 counter, lotId, null, kind, null, msg.seq(), Instant.ofEpochMilli(msg.ts()), now));
     }

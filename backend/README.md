@@ -209,6 +209,28 @@ U fazi C isti napad prestaje da radi: broker traži lozinku i TLS, a backend odb
 `smartpark.iot.silence-minutes` (3) kreće se od broja mesta koja su po senzorima zauzeta.
 Novo mesto odmah dobija senzor `senzor-{spotId}`, a nova lokacija brojač `brojac-{lotId}` (tema `ulaz-1`).
 
+## IoT: upozorenja (F3)
+
+| Metoda | Putanja | Ko | Telo | Odgovor |
+|---|---|---|---|---|
+| GET | `/api/alerts?status=` | operater, admin | – | najnovija prva, najviše 200; bez statusa sva nezatvorena |
+| POST | `/api/alerts/{id}/acknowledge` | operater, admin | – | OTVORENO → POTVRDJENO; 409 za drugo stanje |
+| POST | `/api/alerts/{id}/close` | operater, admin | `{"note"}` | POTVRDJENO → ZATVORENO; 400 bez napomene; 409 za drugo stanje |
+
+Upozorenje: `{id, type, lotId, lotName, spotId, spotNumber, message, status, createdAt, acknowledgedAt, closedAt, resolutionNote}`.
+`spotId` i `spotNumber` su `null` kad se upozorenje odnosi na brojač ili na celu lokaciju.
+
+| `type` | Kada nastaje |
+|---|---|
+| `ZAUZETO_BEZ_REZERVACIJE` | senzor javi zauzeto, a nema važeće rezervacije |
+| `TREPERENJE` | senzor promeni stanje bar 6 puta za 60 s |
+| `SENZOR_CUTI` | uređaj se ne javlja duže od 3 min dok ostali rade; ako ćute svi, jedno upozorenje za lokaciju |
+| `NESLAGANJE_BROJACA` | broj vozila po brojaču nije jednak broju zauzetih mesta po senzorima |
+
+Za isti kvar postoji najviše jedno nezatvoreno upozorenje. Brojač se poredi sa senzorima tek kad se 5 s niko ne
+kreće, a senzor koji treperi se ne računa. Kad operater zatvori neslaganje, brojač kreće od stanja senzora.
+Granice se menjaju u `application.properties` (`smartpark.iot.*`). Sva pravila se probaju scenarijem `kvar`.
+
 ## Moj nalog i nalozi (FR-04, FR-05, FR-19)
 
 | Metoda | Putanja | Ko | Telo | Odgovor |

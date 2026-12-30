@@ -1,10 +1,12 @@
 package com.smartpark.iot;
 
 import com.smartpark.lot.ParkingSpot;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 
 /**
@@ -19,16 +21,22 @@ public class SensorReadingService {
     private final DeviceRepository deviceRepository;
     private final SensorReadingRepository readingRepository;
     private final SpotOccupancyHandler occupancyHandler;
+    private final AnomalyService anomalyService;
     private final Clock clock;
+    private final Duration silence;
 
     public SensorReadingService(DeviceRepository deviceRepository,
                                 SensorReadingRepository readingRepository,
                                 SpotOccupancyHandler occupancyHandler,
-                                Clock clock) {
+                                AnomalyService anomalyService,
+                                Clock clock,
+                                @Value("${smartpark.iot.silence-minutes:3}") long silenceMinutes) {
         this.deviceRepository = deviceRepository;
         this.readingRepository = readingRepository;
         this.occupancyHandler = occupancyHandler;
+        this.anomalyService = anomalyService;
         this.clock = clock;
+        this.silence = Duration.ofMinutes(silenceMinutes);
     }
 
     /**
@@ -52,8 +60,14 @@ public class SensorReadingService {
                 msg.seq(), Instant.ofEpochMilli(msg.ts()), now));
         device.markSeen(now, msg.seq());
 
-        if (!heartbeat) {
+        if (heartbeat) {
+            device.markHeartbeat(now, silence);
+        } else {
+            boolean changed = !msg.occupied().equals(device.getLastOccupied());
             device.setLastOccupied(msg.occupied());
+            if (changed) {
+                anomalyService.checkFlicker(device, now);
+            }
             occupancyHandler.apply(spot, device, msg.occupied());
         }
         return reading;

@@ -4,6 +4,7 @@ import com.smartpark.lot.ParkingLot;
 import com.smartpark.lot.ParkingSpot;
 import jakarta.persistence.*;
 
+import java.time.Duration;
 import java.time.Instant;
 
 /** IoT uredjaj: senzor jednog mesta ili brojac na ulazu/izlazu lokacije. */
@@ -47,6 +48,13 @@ public class Device {
     @Column(name = "last_seen_at")
     private Instant lastSeenAt;
 
+    /** Poslednji heartbeat i od kada stize bez prekida (pravilo "senzor cuti"). */
+    @Column(name = "last_heartbeat_at")
+    private Instant lastHeartbeatAt;
+
+    @Column(name = "heartbeat_since")
+    private Instant heartbeatSince;
+
     @Column(name = "last_seq")
     private Long lastSeq;
 
@@ -74,6 +82,14 @@ public class Device {
         this.lastSeq = seq;
     }
 
+    /** @param maxGap razmak posle kog se racuna da je uredjaj bio u prekidu */
+    public void markHeartbeat(Instant at, Duration maxGap) {
+        if (lastHeartbeatAt == null || lastHeartbeatAt.isBefore(at.minus(maxGap))) {
+            heartbeatSince = at;
+        }
+        lastHeartbeatAt = at;
+    }
+
     public Long getId() { return id; }
     public void setId(Long id) { this.id = id; }
     public String getCode() { return code; }
@@ -91,6 +107,8 @@ public class Device {
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
     public Instant getLastSeenAt() { return lastSeenAt; }
+    public Instant getLastHeartbeatAt() { return lastHeartbeatAt; }
+    public Instant getHeartbeatSince() { return heartbeatSince; }
     public Long getLastSeq() { return lastSeq; }
     public int getVehicleCount() { return vehicleCount; }
     public void setVehicleCount(int vehicleCount) { this.vehicleCount = vehicleCount; }
