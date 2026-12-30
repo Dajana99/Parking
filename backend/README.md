@@ -196,13 +196,18 @@ lokalnom brokeru, iz foldera `backend`:
 `lotId` i `spotId` se pročitaju iz `njuskaj` (vide se u temi `smartpark/{lotId}/spots/{spotId}/occupancy`).
 U fazi C isti napad prestaje da radi: broker traži lozinku i TLS, a backend odbija poruke bez ispravnog potpisa.
 
-## IoT: istorija očitavanja (F3)
+## IoT: istorija očitavanja i broj vozila (F3)
 
 | Metoda | Putanja | Ko | Telo | Odgovor |
 |---|---|---|---|---|
+| GET | `/api/lots/{id}/vehicles` | operater, admin | – | `{lotId, vehicles, lastSeenAt}`; 404 nepoznata lokacija |
 | GET | `/api/spots/{id}/readings?limit=` | operater, admin | – | `[{id, occupied, deviceTs, receivedAt}]`, najnovije prvo; 404 nepoznato mesto |
 
 `limit` je od 1 do 200, podrazumevano 50. Heartbeat poruke se ne prikazuju.
+
+`vehicles` je broj vozila po brojaču: ulaz dodaje, izlaz oduzima. Posle prekida dužeg od
+`smartpark.iot.silence-minutes` (3) kreće se od broja mesta koja su po senzorima zauzeta.
+Novo mesto odmah dobija senzor `senzor-{spotId}`, a nova lokacija brojač `brojac-{lotId}` (tema `ulaz-1`).
 
 ## Moj nalog i nalozi (FR-04, FR-05, FR-19)
 

@@ -2,6 +2,7 @@ package com.smartpark.lot;
 
 import com.smartpark.common.exception.ConflictException;
 import com.smartpark.common.exception.NotFoundException;
+import com.smartpark.iot.DeviceRegistrationService;
 import com.smartpark.lot.dto.LotRequest;
 import com.smartpark.lot.dto.LotResponse;
 import com.smartpark.pricing.PriceList;
@@ -30,17 +31,20 @@ public class ParkingLotService {
     private final ParkingSpotRepository spotRepository;
     private final ReservationRepository reservationRepository;
     private final PriceListRepository priceListRepository;
+    private final DeviceRegistrationService deviceRegistration;
     private final Clock clock;
 
     public ParkingLotService(ParkingLotRepository lotRepository,
                              ParkingSpotRepository spotRepository,
                              ReservationRepository reservationRepository,
                              PriceListRepository priceListRepository,
+                             DeviceRegistrationService deviceRegistration,
                              Clock clock) {
         this.lotRepository = lotRepository;
         this.spotRepository = spotRepository;
         this.reservationRepository = reservationRepository;
         this.priceListRepository = priceListRepository;
+        this.deviceRegistration = deviceRegistration;
         this.clock = clock;
     }
 
@@ -86,7 +90,9 @@ public class ParkingLotService {
         lot.setLatitude(req.latitude());
         lot.setLongitude(req.longitude());
         lot.setActive(true);
-        return toResponse(lotRepository.save(lot), Map.of(), null);
+        lot = lotRepository.save(lot);
+        deviceRegistration.registerCounter(lot);
+        return toResponse(lot, Map.of(), null);
     }
 
     @Transactional

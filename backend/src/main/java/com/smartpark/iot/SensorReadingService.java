@@ -53,6 +53,7 @@ public class SensorReadingService {
         device.markSeen(now, msg.seq());
 
         if (!heartbeat) {
+            device.setLastOccupied(msg.occupied());
             occupancyHandler.apply(spot, device, msg.occupied());
         }
         return reading;

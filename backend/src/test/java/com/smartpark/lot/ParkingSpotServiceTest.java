@@ -2,6 +2,7 @@ package com.smartpark.lot;
 
 import com.smartpark.common.exception.BadRequestException;
 import com.smartpark.common.exception.ConflictException;
+import com.smartpark.iot.DeviceRegistrationService;
 import com.smartpark.lot.dto.BulkSpotsRequest;
 import com.smartpark.lot.dto.SpotResponse;
 import com.smartpark.lot.dto.SpotServiceStatusRequest;
@@ -26,6 +27,7 @@ class ParkingSpotServiceTest {
     @Mock ParkingSpotRepository spotRepository;
     @Mock ParkingLotService lotService;
     @Mock ReservationRepository reservationRepository;
+    @Mock DeviceRegistrationService deviceRegistration;
 
     ParkingSpotService service;
     ParkingLot lot;
@@ -33,7 +35,7 @@ class ParkingSpotServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new ParkingSpotService(spotRepository, lotService, reservationRepository);
+        service = new ParkingSpotService(spotRepository, lotService, reservationRepository, deviceRegistration);
         lot = new ParkingLot();
         lot.setId(1L);
         lot.setCapacity(5);

@@ -1,6 +1,8 @@
 package com.smartpark.iot;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -12,6 +14,16 @@ public interface DeviceRepository extends JpaRepository<Device, Long> {
     /** Uredjaj po oznaci iz poruke (deviceId), zajedno sa lokacijom i mestom. */
     @Query("select d from Device d join fetch d.lot left join fetch d.spot where d.code = :code")
     Optional<Device> findByCode(@Param("code") String code);
+
+    /** Zakljucava red brojaca, da se broj vozila ne menja sa dva mesta istovremeno. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select d from Device d where d.code = :code")
+    Optional<Device> findByCodeForUpdate(@Param("code") String code);
+
+    Optional<Device> findFirstByLotIdAndTypeOrderByIdAsc(Long lotId, DeviceType type);
+
+    /** Koliko mesta na lokaciji senzori vide kao zauzeta. */
+    long countByLotIdAndLastOccupiedTrue(Long lotId);
 
     List<Device> findByLotIdOrderByCodeAsc(Long lotId);
 }

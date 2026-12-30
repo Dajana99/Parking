@@ -19,7 +19,7 @@ import java.util.Map;
  */
 @RestControllerAdvice(basePackages = {"com.smartpark.lot", "com.smartpark.pricing", "com.smartpark.reservation",
         "com.smartpark.session", "com.smartpark.payment", "com.smartpark.subscription", "com.smartpark.penalty",
-        "com.smartpark.history"})
+        "com.smartpark.history", "com.smartpark.iot"})
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class SmartParkExceptionHandler {
 

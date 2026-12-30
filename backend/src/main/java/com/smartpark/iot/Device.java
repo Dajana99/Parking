@@ -50,6 +50,14 @@ public class Device {
     @Column(name = "last_seq")
     private Long lastSeq;
 
+    /** Samo za brojac: koliko je vozila trenutno na lokaciji. */
+    @Column(name = "vehicle_count", nullable = false)
+    private int vehicleCount;
+
+    /** Samo za senzor: poslednje javljeno stanje, null dok se ne javi. */
+    @Column(name = "last_occupied")
+    private Boolean lastOccupied;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
 
@@ -84,5 +92,9 @@ public class Device {
     public void setActive(boolean active) { this.active = active; }
     public Instant getLastSeenAt() { return lastSeenAt; }
     public Long getLastSeq() { return lastSeq; }
+    public int getVehicleCount() { return vehicleCount; }
+    public void setVehicleCount(int vehicleCount) { this.vehicleCount = vehicleCount; }
+    public Boolean getLastOccupied() { return lastOccupied; }
+    public void setLastOccupied(Boolean lastOccupied) { this.lastOccupied = lastOccupied; }
     public Instant getCreatedAt() { return createdAt; }
 }
