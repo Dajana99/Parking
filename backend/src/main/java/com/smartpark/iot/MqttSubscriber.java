@@ -24,8 +24,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Prijava na MQTT broker i prijem poruka senzora zauzetosti:
- * smartpark/{lotId}/spots/{spotId}/occupancy
+ * Prijava na MQTT broker i prijem poruka senzora i brojaca:
+ * smartpark/{lotId}/spots/{spotId}/occupancy i smartpark/{lotId}/counters/{counterId}/events
  *
  * Ako broker nije dostupan pri pokretanju, backend radi normalno i pokusava ponovo.
  * Posle prekida veze Paho se sam ponovo povezuje, a pretplata se obnavlja u connectComplete.
@@ -36,10 +36,13 @@ import java.util.concurrent.TimeUnit;
 public class MqttSubscriber implements MqttCallbackExtended {
 
     static final String OCCUPANCY_TOPIC = "smartpark/+/spots/+/occupancy";
+    static final String COUNTER_TOPIC = "smartpark/+/counters/+/events";
+    private static final String[] TOPICS = {OCCUPANCY_TOPIC, COUNTER_TOPIC};
 
     private static final Logger log = LoggerFactory.getLogger(MqttSubscriber.class);
 
     private final SensorReadingService readingService;
+    private final CounterService counterService;
     private final ObjectMapper objectMapper;
     private final String brokerUrl;
     private final String clientId;
@@ -56,6 +59,7 @@ public class MqttSubscriber implements MqttCallbackExtended {
     private MqttClient client;
 
     public MqttSubscriber(SensorReadingService readingService,
+                          CounterService counterService,
                           ObjectMapper objectMapper,
                           @Value("${smartpark.mqtt.broker-url}") String brokerUrl,
                           @Value("${smartpark.mqtt.client-id}") String clientId,
@@ -64,6 +68,7 @@ public class MqttSubscriber implements MqttCallbackExtended {
                           @Value("${smartpark.mqtt.qos:1}") int qos,
                           @Value("${smartpark.mqtt.retry-interval-ms:10000}") long retryIntervalMs) {
         this.readingService = readingService;
+        this.counterService = counterService;
         this.objectMapper = objectMapper;
         this.brokerUrl = brokerUrl;
         this.clientId = clientId;
@@ -104,11 +109,11 @@ public class MqttSubscriber implements MqttCallbackExtended {
     @Override
     public void connectComplete(boolean reconnect, String serverUri) {
         try {
-            client.subscribe(OCCUPANCY_TOPIC, qos);
+            client.subscribe(TOPICS, new int[]{qos, qos});
             log.info("MQTT {} na {}, pretplata na {}", reconnect ? "ponovo povezan" : "povezan",
-                    serverUri, OCCUPANCY_TOPIC);
+                    serverUri, String.join(", ", TOPICS));
         } catch (MqttException e) {
-            log.error("Pretplata na {} nije uspela", OCCUPANCY_TOPIC, e);
+            log.error("Pretplata na {} nije uspela", String.join(", ", TOPICS), e);
         }
     }
 
@@ -131,6 +136,10 @@ public class MqttSubscriber implements MqttCallbackExtended {
                 long spotId = Long.parseLong(parts[3]);
                 OccupancyMessage msg = objectMapper.readValue(payload, OccupancyMessage.class);
                 readingService.handleOccupancy(lotId, spotId, msg);
+            } else if (parts.length == 5 && "counters".equals(parts[2]) && "events".equals(parts[4])) {
+                long lotId = Long.parseLong(parts[1]);
+                CounterMessage msg = objectMapper.readValue(payload, CounterMessage.class);
+                counterService.handleEvent(lotId, parts[3], msg);
             } else {
                 log.warn("Nepoznata MQTT tema {}", topic);
             }

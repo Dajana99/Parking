@@ -3,6 +3,7 @@ package com.smartpark.lot;
 import com.smartpark.common.exception.BadRequestException;
 import com.smartpark.common.exception.ConflictException;
 import com.smartpark.common.exception.NotFoundException;
+import com.smartpark.iot.DeviceRegistrationService;
 import com.smartpark.lot.dto.BulkSpotsRequest;
 import com.smartpark.lot.dto.SpotResponse;
 import com.smartpark.lot.dto.SpotServiceStatusRequest;
@@ -28,13 +29,16 @@ public class ParkingSpotService {
     private final ParkingSpotRepository spotRepository;
     private final ParkingLotService lotService;
     private final ReservationRepository reservationRepository;
+    private final DeviceRegistrationService deviceRegistration;
 
     public ParkingSpotService(ParkingSpotRepository spotRepository,
                               ParkingLotService lotService,
-                              ReservationRepository reservationRepository) {
+                              ReservationRepository reservationRepository,
+                              DeviceRegistrationService deviceRegistration) {
         this.spotRepository = spotRepository;
         this.lotService = lotService;
         this.reservationRepository = reservationRepository;
+        this.deviceRegistration = deviceRegistration;
     }
 
     /**
@@ -76,7 +80,9 @@ public class ParkingSpotService {
         if (spotRepository.existsByLotIdAndSpotNumber(lotId, number)) {
             throw new ConflictException("Mesto " + number + " vec postoji na ovoj lokaciji");
         }
-        return toResponse(spotRepository.save(newSpot(lot, number)), null);
+        ParkingSpot spot = spotRepository.save(newSpot(lot, number));
+        deviceRegistration.registerSensors(List.of(spot));
+        return toResponse(spot, null);
     }
 
     /** Pravi vise mesta odjednom (A1..A10); preskace oznake koje vec postoje. */
@@ -94,7 +100,9 @@ public class ParkingSpotService {
             }
         }
         ensureCapacity(lot, toCreate.size());
-        return spotRepository.saveAll(toCreate).stream().map(s -> toResponse(s, null)).toList();
+        List<ParkingSpot> created = spotRepository.saveAll(toCreate);
+        deviceRegistration.registerSensors(created);
+        return created.stream().map(s -> toResponse(s, null)).toList();
     }
 
     @Transactional

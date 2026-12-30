@@ -4,6 +4,7 @@ import com.smartpark.lot.ParkingLot;
 import com.smartpark.lot.ParkingSpot;
 import jakarta.persistence.*;
 
+import java.time.Duration;
 import java.time.Instant;
 
 /** IoT uredjaj: senzor jednog mesta ili brojac na ulazu/izlazu lokacije. */
@@ -47,8 +48,23 @@ public class Device {
     @Column(name = "last_seen_at")
     private Instant lastSeenAt;
 
+    /** Poslednji heartbeat i od kada stize bez prekida (pravilo "senzor cuti"). */
+    @Column(name = "last_heartbeat_at")
+    private Instant lastHeartbeatAt;
+
+    @Column(name = "heartbeat_since")
+    private Instant heartbeatSince;
+
     @Column(name = "last_seq")
     private Long lastSeq;
+
+    /** Samo za brojac: koliko je vozila trenutno na lokaciji. */
+    @Column(name = "vehicle_count", nullable = false)
+    private int vehicleCount;
+
+    /** Samo za senzor: poslednje javljeno stanje, null dok se ne javi. */
+    @Column(name = "last_occupied")
+    private Boolean lastOccupied;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -64,6 +80,14 @@ public class Device {
     public void markSeen(Instant at, long seq) {
         this.lastSeenAt = at;
         this.lastSeq = seq;
+    }
+
+    /** @param maxGap razmak posle kog se racuna da je uredjaj bio u prekidu */
+    public void markHeartbeat(Instant at, Duration maxGap) {
+        if (lastHeartbeatAt == null || lastHeartbeatAt.isBefore(at.minus(maxGap))) {
+            heartbeatSince = at;
+        }
+        lastHeartbeatAt = at;
     }
 
     public Long getId() { return id; }
@@ -83,6 +107,12 @@ public class Device {
     public boolean isActive() { return active; }
     public void setActive(boolean active) { this.active = active; }
     public Instant getLastSeenAt() { return lastSeenAt; }
+    public Instant getLastHeartbeatAt() { return lastHeartbeatAt; }
+    public Instant getHeartbeatSince() { return heartbeatSince; }
     public Long getLastSeq() { return lastSeq; }
+    public int getVehicleCount() { return vehicleCount; }
+    public void setVehicleCount(int vehicleCount) { this.vehicleCount = vehicleCount; }
+    public Boolean getLastOccupied() { return lastOccupied; }
+    public void setLastOccupied(Boolean lastOccupied) { this.lastOccupied = lastOccupied; }
     public Instant getCreatedAt() { return createdAt; }
 }

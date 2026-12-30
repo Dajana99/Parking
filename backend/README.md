@@ -196,13 +196,40 @@ lokalnom brokeru, iz foldera `backend`:
 `lotId` i `spotId` se pročitaju iz `njuskaj` (vide se u temi `smartpark/{lotId}/spots/{spotId}/occupancy`).
 U fazi C isti napad prestaje da radi: broker traži lozinku i TLS, a backend odbija poruke bez ispravnog potpisa.
 
-## IoT: istorija očitavanja (F3)
+## IoT: istorija očitavanja i broj vozila (F3)
 
 | Metoda | Putanja | Ko | Telo | Odgovor |
 |---|---|---|---|---|
+| GET | `/api/lots/{id}/vehicles` | operater, admin | – | `{lotId, vehicles, lastSeenAt}`; 404 nepoznata lokacija |
 | GET | `/api/spots/{id}/readings?limit=` | operater, admin | – | `[{id, occupied, deviceTs, receivedAt}]`, najnovije prvo; 404 nepoznato mesto |
 
 `limit` je od 1 do 200, podrazumevano 50. Heartbeat poruke se ne prikazuju.
+
+`vehicles` je broj vozila po brojaču: ulaz dodaje, izlaz oduzima. Posle prekida dužeg od
+`smartpark.iot.silence-minutes` (3) kreće se od broja mesta koja su po senzorima zauzeta.
+Novo mesto odmah dobija senzor `senzor-{spotId}`, a nova lokacija brojač `brojac-{lotId}` (tema `ulaz-1`).
+
+## IoT: upozorenja (F3)
+
+| Metoda | Putanja | Ko | Telo | Odgovor |
+|---|---|---|---|---|
+| GET | `/api/alerts?status=` | operater, admin | – | najnovija prva, najviše 200; bez statusa sva nezatvorena |
+| POST | `/api/alerts/{id}/acknowledge` | operater, admin | – | OTVORENO → POTVRDJENO; 409 za drugo stanje |
+| POST | `/api/alerts/{id}/close` | operater, admin | `{"note"}` | POTVRDJENO → ZATVORENO; 400 bez napomene; 409 za drugo stanje |
+
+Upozorenje: `{id, type, lotId, lotName, spotId, spotNumber, message, status, createdAt, acknowledgedAt, closedAt, resolutionNote}`.
+`spotId` i `spotNumber` su `null` kad se upozorenje odnosi na brojač ili na celu lokaciju.
+
+| `type` | Kada nastaje |
+|---|---|
+| `ZAUZETO_BEZ_REZERVACIJE` | senzor javi zauzeto, a nema važeće rezervacije |
+| `TREPERENJE` | senzor promeni stanje bar 6 puta za 60 s |
+| `SENZOR_CUTI` | uređaj se ne javlja duže od 3 min dok ostali rade; ako ćute svi, jedno upozorenje za lokaciju |
+| `NESLAGANJE_BROJACA` | broj vozila po brojaču nije jednak broju zauzetih mesta po senzorima |
+
+Za isti kvar postoji najviše jedno nezatvoreno upozorenje. Brojač se poredi sa senzorima tek kad se 5 s niko ne
+kreće, a senzor koji treperi se ne računa. Kad operater zatvori neslaganje, brojač kreće od stanja senzora.
+Granice se menjaju u `application.properties` (`smartpark.iot.*`). Sva pravila se probaju scenarijem `kvar`.
 
 ## Moj nalog i nalozi (FR-04, FR-05, FR-19)
 
